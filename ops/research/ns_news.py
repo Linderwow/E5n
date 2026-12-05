@@ -89,7 +89,7 @@ def score():
     subprocess.run([gpu, '-I', os.path.join(HERE, 'ns_finbert.py'), src, dst], check=True)
     s = pd.read_csv(dst); a = a.merge(s, on='id', how='inner'); a['score'] = a.pos - a.neg
     a[['id', 'm', 'symbols', 'pos', 'neg', 'score']].to_parquet(SENT, index=False)
-    print(f"scored {len(a):,} in {time.time() - t0:.0f} s; mean score {a.score.mean():+.3f}, share |score| > 0.5: {(a.score.abs() > 0.5).mean():.1%} -> {SENT}")
+    print(f"scored {len(a):,}; mean score {a.score.mean():+.3f}, share |score| > 0.5: {(a.score.abs() > 0.5).mean():.1%} -> {SENT}")
 
 
 if __name__ == '__main__':
