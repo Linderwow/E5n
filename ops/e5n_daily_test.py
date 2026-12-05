@@ -25,7 +25,7 @@ def fake_log(folder, dec, shift=0.0, flip=0.0):
     out.to_csv(os.path.join(folder, 'logs', 'E5n_decisions_MNQ_Backtest.csv'), index=False)
 
 
-def fake_log2(folder, dec, marks, bad_check=0.0, bad_band=0.0, bad_orders=0.0):
+def fake_log2(folder, dec, marks, bad_check=0.0, bad_band=0.0, bad_orders=0.0, bad_last=0):
     os.makedirs(os.path.join(folder, 'logs'), exist_ok=True)
     x = dec.copy().reset_index(drop=True); rng = np.random.default_rng(2)
     m = marks.assign(d=marks.time.dt.normalize(), minute=marks.time.dt.hour * 60 + marks.time.dt.minute - 570)
@@ -33,6 +33,7 @@ def fake_log2(folder, dec, marks, bad_check=0.0, bad_band=0.0, bad_orders=0.0):
     tgt = x.target.copy(); band = x.band.copy()
     if bad_check: tgt[rng.random(len(x)) < bad_check] = 9
     if bad_band: band[rng.random(len(x)) < bad_band] = 9
+    if bad_last: band[np.flatnonzero((x.date == x.date.max()).values)[:bad_last]] = 9
     net = tgt + band; pos = net.shift(1).fillna(0).astype(int); pos[x.date != x.date.shift(1)] = 0
     if bad_orders: pos[rng.random(len(x)) < bad_orders] = 7
     out = pd.DataFrame({'date': pd.to_datetime(x.date).dt.strftime('%Y-%m-%d'), 'time_et': '10:00', 'minute': x.minute, 'forecast': x.forecast, 'base_target': x.base,
@@ -82,6 +83,10 @@ try:
     check("T13 a two-leg log with 20% wrong band targets: counted", r['band_same'] < 0.9 * r['band_compared'], str(r))
     fake_log2(tmp, dec, marks, bad_orders=0.1); r = D.strategy_logs(dec, marks)[0]['MNQ_Backtest']
     check("T14 a two-leg log where the position ignores the net target 10% of the time: counted", r['orders_followed'] < 0.95 * r['orders_checked'], str(r))
+    fake_log2(tmp, dec, marks); clean = D.strategy_logs(dec, marks)[0]['MNQ_Backtest'].get('band_diff_last')
+    fake_log2(tmp, dec, marks, bad_last=2); r = D.strategy_logs(dec, marks)[0]['MNQ_Backtest']; bdl = r.get('band_diff_last', [])
+    check("T53 band decisions that differ from Python on the last session are listed with time, both values and the distance to Python's band; none when all match",
+          len(bdl) == 2 and all('live 9 / Python' in s and "pts from Python's band" in s for s in bdl) and r['band_same'] >= 0.97 * r['band_compared'] and clean == [], f"{bdl} / clean {clean}")
 finally:
     D.NT_E5N = keep_dir; shutil.rmtree(tmp, ignore_errors=True)
 import json as _json

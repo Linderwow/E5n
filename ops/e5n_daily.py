@@ -190,12 +190,25 @@ def sha(path):
     return h.hexdigest()
 
 
+def band_diffs(b, day):
+    w = b[(b.d == day) & (b.band.astype(int) != b.py_band.astype(int))]
+    out = []
+    for r in w.itertuples():
+        s = f"{str(r.time_et)[-5:]} live {int(r.band)} / Python {int(r.py_band)}"
+        ub, lb = getattr(r, 'py_ub', np.nan), getattr(r, 'py_lb', np.nan)
+        if ub == ub and lb == lb:
+            edge = min(abs(float(r.close) - ub), abs(float(r.close) - lb))
+            s += f" (close {float(r.close):.2f}, {edge:.2f} pts from Python's band)"
+        out.append(s)
+    return out
+
+
 def strategy_logs(dec, band_marks):
     out = {}; logs = os.path.join(NT_E5N, 'logs')
     key = dec.assign(d=pd.to_datetime(dec.date).dt.strftime('%Y-%m-%d')).set_index(['d', 'minute'])[['base', 'target', 'close']].rename(
         columns={'base': 'py_base', 'target': 'py_target', 'close': 'py_close'})
-    bm = band_marks.assign(d=band_marks.time.dt.strftime('%Y-%m-%d'), minute=band_marks.time.dt.hour * 60 + band_marks.time.dt.minute - 570).set_index(['d', 'minute']).target.rename('py_band') \
-        if len(band_marks) else pd.Series(dtype=float, name='py_band')
+    bm = band_marks.assign(d=band_marks.time.dt.strftime('%Y-%m-%d'), minute=band_marks.time.dt.hour * 60 + band_marks.time.dt.minute - 570).set_index(['d', 'minute'])[['target'] + [k for k in ('ub', 'lb') if k in band_marks.columns]].rename(
+        columns={'target': 'py_band', 'ub': 'py_ub', 'lb': 'py_lb'}) if len(band_marks) else pd.DataFrame(columns=['py_band'])
     for f in sorted(glob.glob(os.path.join(logs, 'E5n_decisions_*.csv'))):
         tag = os.path.basename(f)[len('E5n_decisions_'):-4]
         if '_to_' in tag: continue
@@ -212,6 +225,7 @@ def strategy_logs(dec, band_marks):
                 c = j[j.check.notna()]; r['check_compared'] = int(len(c)); r['check_same'] = int((c.target.astype(int) == c.py_target).sum())
                 b = x[x.band.notna()].assign(d=lambda q: q.date.astype(str)).join(bm, on=['d', 'minute'], how='inner')
                 r['band_compared'] = int(len(b)); r['band_same'] = int((b.band.astype(int) == b.py_band.astype(int)).sum())
+                r['band_diff_last'] = band_diffs(b, str(x.date.max()))
                 nxt = x.position.shift(-1); ok = (x.date == x.date.shift(-1)) & (x.minute < 385)
                 r['orders_checked'] = int(ok.sum()); r['orders_followed'] = int((nxt[ok] == x.net[ok]).sum())
             out[tag] = r
@@ -349,6 +363,8 @@ def main():
         if r.get('compared', 0) and r['prices_same'] < r['compared'] * 0.90: problems.append(f"NinjaTrader prices ({tag}) equal the raw contract prices on only {r['prices_same']} of {r['compared']} decisions - back-adjustment not removed correctly")
         if r.get('check_compared', 0) and r['check_same'] < r['check_compared'] * 0.97: problems.append(f"NinjaTrader 15-minute check ({tag}) matches Python on only {r['check_same']} of {r['check_compared']}")
         if r.get('band_compared', 0) and r['band_same'] < r['band_compared'] * 0.97: problems.append(f"NinjaTrader band leg ({tag}) matches Python on only {r['band_same']} of {r['band_compared']}")
+        elif r.get('band_diff_last') and tag != 'MNQ_Backtest':
+            d_ = r['band_diff_last']; health['warnings'].append(f"{tag}: band leg differs from Python on {r.get('last', '')} at {len(d_)} decision(s): " + '; '.join(d_[:4]) + (' ...' if len(d_) > 4 else ''))
         if r.get('orders_checked', 0) and r['orders_followed'] < r['orders_checked'] * 0.995: problems.append(f"NinjaTrader position ({tag}) followed the net target on only {r['orders_followed']} of {r['orders_checked']} decisions")
     last_session = str(S.D.date.max().date()) if len(S.D) else ''
     own = sorted(glob.glob(os.path.join(OWN_BARS, 'MNQ_*', '*.csv')))
