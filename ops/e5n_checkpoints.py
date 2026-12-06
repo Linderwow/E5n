@@ -3,6 +3,7 @@ import numpy as np, pandas as pd
 N = (21, 60, 126, 252)
 BOOK_P5 = (-1149, -1391, -620, 1964); BOOK_MED = (551, 2165, 5201, 11210)
 MODEL_P5 = (-1169, -2096, -2648, -2764); MODEL_MED = (58, 569, 1657, 4057); MODEL_NOEDGE_P95 = (2477, 5863, 13774, 18033)
+BAND_P5 = (-909, -1226, -1037, 116); BAND_MED = (349, 1246, 2786, 5708)
 SHADOW_STOP_AT, SHADOW_STOP = 126, -1000.0; SHADOW_VERDICT_AT = 252
 DRY_P90, DRY_MAX = 36, 245
 
@@ -30,14 +31,17 @@ def line(n, pts, center=None, zero_mean=False):
 
 def ledger(L, model_off=False):
     if L is None or not len(L): return dict(sessions=0, status='no sessions yet')
-    n = len(L); book = float(L.book_usd.astype(float).sum()); model = float(L.model_usd.astype(float).sum())
-    r = dict(sessions=n, book_usd=round(book, 2), model_usd=round(model, 2),
-             book_p5=round(line(n, BOOK_P5, BOOK_MED)), book_median=round(line(n, BOOK_MED)), model_p5=round(line(n, MODEL_P5, MODEL_MED)), model_median=round(line(n, MODEL_MED)),
+    n = len(L); model = float(L.model_usd.astype(float).sum())
+    traded = (L.band_usd if model_off else L.book_usd).astype(float); book = float(traded.sum())
+    p5, med = ((BAND_P5, BAND_MED) if model_off else (BOOK_P5, BOOK_MED))
+    r = dict(sessions=n, book_usd=round(book, 2), model_usd=round(model, 2), traded='band leg' if model_off else 'book',
+             book_p5=round(line(n, p5, med)), book_median=round(line(n, med)), model_p5=round(line(n, MODEL_P5, MODEL_MED)), model_median=round(line(n, MODEL_MED)),
              model_noedge_p95=round(line(n, MODEL_NOEDGE_P95, zero_mean=True)))
-    r['dry_sessions'], r['dry_spell'] = dry_spell(L.book_usd.astype(float).values)
+    if model_off: r['book_with_model_shadow'] = round(float(L.book_usd.astype(float).sum()), 2)
+    r['dry_sessions'], r['dry_spell'] = dry_spell(traded.values)
     flags = []
     if r['dry_sessions'] > DRY_MAX: flags.append(f"BOOK {r['dry_spell']}")
-    if book < r['book_p5']: flags.append(f"BOOK BELOW its fair 5% line (${book:+,.0f} vs ${r['book_p5']:+,.0f} at {n} sessions) - worse than 19 of 20 fair outcomes")
+    if book < r['book_p5']: flags.append(f"BOOK BELOW its fair 5% line ({r['traded']} ${book:+,.0f} vs ${r['book_p5']:+,.0f} at {n} sessions) - worse than 19 of 20 fair outcomes")
     r['model_off'] = bool(model_off)
     if model_off:
         r['model_note'] = f"model leg OFF (stopped at its 5% line), scored as a shadow: ${model:+,.0f} (5% line ${r['model_p5']:+,.0f}, median ${r['model_median']:+,.0f})"

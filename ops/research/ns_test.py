@@ -52,11 +52,11 @@ def sleeves_for(name, nt, cum):
             side = 1 if s > 0 else -1; o_in = EV.px(d, ix, dy, md, 'o')
             for k, ex in (('NS1', md + 30), ('NS2', 955)):
                 o_out = EV.px(d, ix, dy, ex, 'o')
-                if o_in is not None and o_out is not None: out[k].append((dy, side * (o_out - o_in) / o_in * RR.NUSD))
+                if o_in is not None and o_out is not None: out[k].append((dy, side * (o_out - o_in) / EV.px(d, ix, dy, md, 'raw_o') * RR.NUSD))
         t1 = minute_ts(dy, 569); t0 = minute_ts(dy - 1, 960); s = S(nt, cum, t1 + 60, (t1 + 60 - t0) // 60)
         if s != 0:
             o_in, o_out = EV.px(d, ix, dy, 575, 'o'), EV.px(d, ix, dy, 955, 'o')
-            if o_in is not None and o_out is not None: out['NS5'].append((dy, (1 if s > 0 else -1) * (o_out - o_in) / o_in * RR.NUSD))
+            if o_in is not None and o_out is not None: out['NS5'].append((dy, (1 if s > 0 else -1) * (o_out - o_in) / EV.px(d, ix, dy, 575, 'raw_o') * RR.NUSD))
     return out
 
 

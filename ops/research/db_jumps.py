@@ -25,9 +25,9 @@ def sessions(name):
     out = {}
     for dy in np.unique(day[rth]):
         w = np.flatnonzero((day == dy) & rth)
-        c = np.full(390, np.nan); o = np.full(390, np.nan); c[md[w] - 570] = d['c'][w]; o[md[w] - 570] = d['o'][w]
+        c = np.full(390, np.nan); o = np.full(390, np.nan); sh = np.full(390, np.nan); c[md[w] - 570] = d['c'][w]; o[md[w] - 570] = d['o'][w]; sh[md[w] - 570] = d['sh'][w]
         if np.isnan(c).sum() > 60: continue
-        out[int(dy)] = (pd.Series(c).ffill().values, o)
+        out[int(dy)] = (pd.Series(c).ffill().values, o, sh)
     return out
 
 
@@ -39,7 +39,7 @@ def events(name, nt, cal):
         if i < 20: continue
         hist = np.concatenate([r15[x][15:] for x in days[i - 20:i]]); sg = np.nanstd(hist)
         if not sg > 0: continue
-        r = r15[dy]; c, o = S[dy]
+        r = r15[dy]; c, o, sh = S[dy]
         for k in range(15, 361):
             if not np.isfinite(r[k]) or abs(r[k]) < 3 * sg: continue
             lo, hi = k - 14 + 570, k + 1 + 570
@@ -51,7 +51,7 @@ def events(name, nt, cal):
             side = 1 if r[k] > 0 else -1; ein = o[k + 1] if k + 1 < 390 else np.nan
             e60, eod = o[min(k + 61, 385)], o[385]
             if np.isfinite(ein) and np.isfinite(e60) and np.isfinite(eod):
-                ev.append((dy, nw, pl, side * (e60 - ein) / ein * RR.NUSD, side * (eod - ein) / ein * RR.NUSD))
+                ev.append((dy, nw, pl, side * (e60 - ein) / (ein - sh[k + 1]) * RR.NUSD, side * (eod - ein) / (ein - sh[k + 1]) * RR.NUSD))
             break
     return pd.DataFrame(ev, columns=['day', 'news', 'placebo', 'u60', 'ueod'])
 

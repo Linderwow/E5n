@@ -342,7 +342,7 @@ def main():
     elif flow.get('buy_history'): health['warnings'].append(f"order-flow pilot: {flow['verdict']}")
     big = [x_ for x_ in restated if abs(x_[2] - x_[1]) > 50]
     if big: health['warnings'].append(f"ledger day(s) recorded with different bars than today's: " + ', '.join(f"{d} ${a:+,.0f} -> ${b:+,.0f}" for d, a, b in big[:5]))
-    summary = (f"Forward test: {ck_ledger.get('sessions', 0)} sessions, book ${ck_ledger.get('book_usd', 0):+,.0f} (fair median ${ck_ledger.get('book_median', 0):+,.0f}, "
+    summary = (f"Forward test: {ck_ledger.get('sessions', 0)} sessions, {ck_ledger.get('traded', 'book')} ${ck_ledger.get('book_usd', 0):+,.0f} (fair median ${ck_ledger.get('book_median', 0):+,.0f}, "
                f"stop line ${ck_ledger.get('book_p5', 0):+,.0f}) - {ck_ledger.get('status')}; {ck_ledger.get('checkpoint', '')}; {ck_ledger.get('dry_spell', '')}. "
                + (f"{ck_ledger['model_note'][0].upper()}{ck_ledger['model_note'][1:]}. " if ck_ledger.get('model_note') else '') + f"Stock shadow: {ck_shadow.get('status')}. "
                f"Order flow: {flow.get('verdict', flow.get('error', ''))}. Band profit target (shadow, not traded): {target.get('status', target.get('error', 'no sessions yet'))}. "

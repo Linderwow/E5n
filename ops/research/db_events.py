@@ -44,7 +44,9 @@ def index(d):
 
 
 def px(d, ix, day, md, field):
-    i = ix.get((day, md)); return None if i is None else d[field][i]
+    i = ix.get((day, md))
+    if i is None: return None
+    return d['o'][i] - d['sh'][i] if field == 'raw_o' else d[field][i]
 
 
 SPECS = {
@@ -63,14 +65,14 @@ def trades(name, cal):
                 c0, c1, o_in, o_out = px(d, ix, dy, pre, 'c'), px(d, ix, dy, last, 'c'), px(d, ix, dy, ent, 'o'), px(d, ix, dy, ex, 'o')
                 if None in (c0, c1, o_in, o_out) or c1 == c0: continue
                 side = sgn * (1 if c1 > c0 else -1)
-                tr.append((dy, side * (o_out - o_in) / o_in * NUSD))
+                tr.append((dy, side * (o_out - o_in) / px(d, ix, dy, ent, 'raw_o') * NUSD))
             out[f'{code} {tag}'] = tr
     tr = []
     for dy in sorted(cal['auc']):
         if not a <= dy <= b: continue
         o_in, o_out = px(d, ix, dy, 781, 'o'), px(d, ix, dy, 955, 'o')
         if None in (o_in, o_out): continue
-        tr.append((dy, (o_out - o_in) / o_in * NUSD))
+        tr.append((dy, (o_out - o_in) / px(d, ix, dy, 781, 'raw_o') * NUSD))
     out['EV7 LONG'] = tr
     return out
 

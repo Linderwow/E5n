@@ -343,8 +343,13 @@ t_, lg_, own_, rec_ = live_env(bars_own=pd.DataFrame({'time_et': [f"{pd.Timestam
 try: h11 = HL.check(now, fb, lg_, own_, rec_, free_gb={'C:' + chr(92): 500, 'D:' + chr(92): 500})
 finally: shutil.rmtree(t_, ignore_errors=True)
 check('T51 a regular session with 3 bar minutes missing is a problem naming them (11:11-11:13)', any('387 of 390' in x and '11:11-11:13' in x for x in h11['problems']), str(h11['problems']))
-Lo = pd.DataFrame({'book_usd': [4.0] * 25, 'model_usd': [-61.0] * 25})
-ro_on = CK.ledger(Lo); ro_off = CK.ledger(Lo, model_off=True); ro_back = CK.ledger(pd.DataFrame({'book_usd': [4.0] * 25, 'model_usd': [40.0] * 25}), model_off=True)
+Lo = pd.DataFrame({'book_usd': [4.0] * 25, 'model_usd': [-61.0] * 25, 'band_usd': [65.0] * 25})
+ro_on = CK.ledger(Lo); ro_off = CK.ledger(Lo, model_off=True); ro_back = CK.ledger(pd.DataFrame({'book_usd': [4.0] * 25, 'model_usd': [40.0] * 25, 'band_usd': [-36.0] * 25}), model_off=True)
+bk = pd.DataFrame({'book_usd': [-80.0] * 34, 'model_usd': [-104.0] * 34, 'band_usd': [24.0] * 34}); r_bk = CK.ledger(bk, model_off=True)
+bb = pd.DataFrame({'book_usd': [-60.0] * 34, 'model_usd': [0.0] * 34, 'band_usd': [-60.0] * 34}); r_bb = CK.ledger(bb, model_off=True)
+check('T55 model leg off: the stop line, status and dry spell follow the band leg alone (a book sunk by the shadow is no stop; a band leg below its own 5% line is)',
+      r_bk['status'] != 'STOP AND REVIEW' and r_bk['traded'] == 'band leg' and r_bk['book_usd'] == 816.0 and r_bk['book_with_model_shadow'] == -2720.0
+      and r_bb['status'] == 'STOP AND REVIEW' and any('band leg' in f for f in r_bb['flags']), str((r_bk, r_bb)))
 check('T52 model leg below its 5% line: STOP AND REVIEW while it trades; once switched off it is a shadow note, not a stop, and a shadow back at its median says so',
       ro_on['status'] == 'STOP AND REVIEW' and ro_off['status'] != 'STOP AND REVIEW' and 'OFF' in ro_off.get('model_note', '')
       and not any(f.startswith('MODEL LEG BELOW') for f in ro_off['flags']) and any('candidate to switch it on' in f for f in ro_back['flags']), str((ro_on, ro_off, ro_back)))

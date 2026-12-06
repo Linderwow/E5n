@@ -65,7 +65,7 @@ def sleeve(name, o):
     for dy, zz in zip(days, z):
         if not np.isfinite(zz) or abs(zz) < 1.5: continue
         o_in, o_out = EV.px(d, ix, dy, 575, 'o'), EV.px(d, ix, dy, 955, 'o')
-        if o_in is not None and o_out is not None: tr.append((dy, (-1 if zz > 0 else 1) * (o_out - o_in) / o_in * RR.NUSD))
+        if o_in is not None and o_out is not None: tr.append((dy, (-1 if zz > 0 else 1) * (o_out - o_in) / EV.px(d, ix, dy, 575, 'raw_o') * RR.NUSD))
     return tr
 
 

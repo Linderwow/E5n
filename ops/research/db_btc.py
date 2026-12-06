@@ -33,14 +33,14 @@ def trades(name, bx):
             if p0 and p1 and p1 != p0:
                 s = 1 if p1 > p0 else -1
                 o_in, o_out = EV.px(d, ix, dy - 1, 1080, 'o'), EV.px(d, ix, dy, 565, 'o')
-                if o_in is not None and o_out is not None: out['BX1'].append((dy, s * (o_out - o_in) / o_in * RR.NUSD))
+                if o_in is not None and o_out is not None: out['BX1'].append((dy, s * (o_out - o_in) / EV.px(d, ix, dy - 1, 1080, 'raw_o') * RR.NUSD))
                 o_in, o_out = EV.px(d, ix, dy, 575, 'o'), EV.px(d, ix, dy, 955, 'o')
-                if o_in is not None and o_out is not None: out['BX2'].append((dy, s * (o_out - o_in) / o_in * RR.NUSD))
+                if o_in is not None and o_out is not None: out['BX2'].append((dy, s * (o_out - o_in) / EV.px(d, ix, dy, 575, 'raw_o') * RR.NUSD))
         else:
             p0, p1 = at(bx, D - pd.Timedelta(days=1) + pd.Timedelta(hours=16)), at(bx, D + pd.Timedelta(hours=9))
             if p0 and p1 and p1 != p0:
                 s = 1 if p1 > p0 else -1; o_in, o_out = EV.px(d, ix, dy, 575, 'o'), EV.px(d, ix, dy, 955, 'o')
-                if o_in is not None and o_out is not None: out['BX3'].append((dy, s * (o_out - o_in) / o_in * RR.NUSD))
+                if o_in is not None and o_out is not None: out['BX3'].append((dy, s * (o_out - o_in) / EV.px(d, ix, dy, 575, 'raw_o') * RR.NUSD))
     return out
 
 
