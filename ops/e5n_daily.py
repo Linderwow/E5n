@@ -36,8 +36,12 @@ COLS = ['date', 'base_pts', 'base_trips', 'base_usd', 'model_pts', 'model_trips'
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 
-def usd(pts, trips):
-    return round(pts * 2.0 - trips * 2 * F.SIDE_USD, 2)
+TRADOVATE_FROM = dt.date(2026, 11, 30); TRADOVATE_EXTRA = 0.94 - 0.61
+
+
+def usd(pts, trips, d=None):
+    side = F.SIDE_USD + (TRADOVATE_EXTRA if d is not None and d >= TRADOVATE_FROM else 0.0)
+    return round(pts * 2.0 - trips * 2 * side, 2)
 
 
 def all_bars():
@@ -284,8 +288,8 @@ def main():
     if new:
         rows = []
         for d in new:
-            b = bd.get(d, dict(pts=0.0, trips=0.0)); mu = usd(py[d]['chk_pts'], py[d]['chk_trips']); bu = usd(b['pts'], b['trips'])
-            rows.append(dict(date=d, base_pts=py[d]['gross_pts'], base_trips=py[d]['round_trips'], base_usd=usd(py[d]['gross_pts'], py[d]['round_trips']),
+            b = bd.get(d, dict(pts=0.0, trips=0.0)); mu = usd(py[d]['chk_pts'], py[d]['chk_trips'], d); bu = usd(b['pts'], b['trips'], d)
+            rows.append(dict(date=d, base_pts=py[d]['gross_pts'], base_trips=py[d]['round_trips'], base_usd=usd(py[d]['gross_pts'], py[d]['round_trips'], d),
                              model_pts=py[d]['chk_pts'], model_trips=py[d]['chk_trips'], model_usd=mu, band_pts=b['pts'], band_trips=b['trips'], band_usd=bu,
                              book_usd=round(mu + bu, 2), model=py[d]['model'],
                              csharp_same=('' if cs is None or d not in cs else bool(cs[d]['trail'] == py[d]['trail'] and (cb is None or d not in cb or d not in bd or cb[d] == bd[d]))),
@@ -316,7 +320,7 @@ def main():
     for r_ in L.itertuples() if len(L) else []:
         d_ = pd.Timestamp(r_.date).date()
         if d_ in py:
-            b_ = bd.get(d_, dict(pts=0.0, trips=0.0)); now_book = usd(py[d_]['chk_pts'], py[d_]['chk_trips']) + usd(b_['pts'], b_['trips'])
+            b_ = bd.get(d_, dict(pts=0.0, trips=0.0)); now_book = usd(py[d_]['chk_pts'], py[d_]['chk_trips'], d_) + usd(b_['pts'], b_['trips'], d_)
             if abs(now_book - float(r_.book_usd)) > 1.0: restated.append((str(d_), float(r_.book_usd), round(now_book, 2)))
     logs, st = strategy_logs(dec, marks)
     live_st = [v for k, v in st.items() if 'Backtest' not in k and isinstance(v, dict) and 'contracts' in v]

@@ -41,6 +41,9 @@ def fake_log2(folder, dec, marks, bad_check=0.0, bad_band=0.0, bad_orders=0.0, b
     out.to_csv(os.path.join(folder, 'logs', 'E5n_decisions_MNQ_Backtest.csv'), index=False)
 
 
+check("T54 ledger commission: $0.61 a side before the Tradovate switch (2026-11-30), $0.94 from it; points unchanged",
+      D.usd(10.0, 2.0, dt.date(2026, 11, 27)) == round(20.0 - 4 * F.SIDE_USD, 2) and D.usd(10.0, 2.0, dt.date(2026, 11, 30)) == round(20.0 - 4 * (F.SIDE_USD + 0.33), 2)
+      and D.usd(10.0, 2.0) == D.usd(10.0, 2.0, dt.date(2026, 11, 27)))
 check("T1 calendar: 2026-11-26 Thanksgiving and 11-27 are not full sessions, 11-25 is", not CAL.full_session(dt.date(2026, 11, 26))
       and not CAL.full_session(dt.date(2026, 11, 27)) and CAL.full_session(dt.date(2026, 11, 25)))
 check("T2 calendar: Good Friday 2026-04-03 and Christmas are closed; month-end flag on 2026-11-25 and 11-30, not 11-24",
