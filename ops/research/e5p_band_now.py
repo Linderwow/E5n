@@ -1,6 +1,6 @@
 r"""Band leg alone on Bulenox Option 2 (EOD drawdown + daily loss limit) at the real Tradovate commission ($0.94 a side): evaluation
 odds by account size and contracts, then the Master account's payouts. Information for the user (2026-12-06), not a trial.
-    python e5p_band_now.py
+    python e5p_band_now.py [eras | option1 | policies | prices]
 """
 import os, sys, time
 sys.dont_write_bytecode = True
@@ -14,6 +14,8 @@ import e5p_predict as PR
 from e5b_lab import say
 
 ORIG = X.SIDE
+EVAL_FEE = 20
+ACTIVATION = 150
 
 
 def main():
@@ -145,6 +147,21 @@ def policies():
     X.SIDE = ORIG; say(f"run {time.time() - t0:.0f} s"); L.flush()
 
 
+def prices():
+    t0 = time.time(); C.load(); M = C.M; sys.path.insert(0, L.TR.RESEARCH)
+    import biglever as BL, bulenox_routes as BR
+    L.OUT = os.path.join(HERE, 'E5P_BAND_NOW.txt'); X.SIDE = lambda t: ORIG(t - 2.35 + 3.01); a = BR.SIZES['50K']; keep = BL.RESET_MIN_LEFT; BL.RESET_MIN_LEFT = 10 ** 6
+    say(); say("=" * 160); say(f"AT THE USER'S PRICES  e5p_band_now.py prices  {pd.Timestamp.now():%Y-%m-%d %H:%M}  50K Option 2, band leg, 2.35 ticks + $0.94; evaluation ${EVAL_FEE} each, "
+        f"activation ${ACTIVATION} (his statement 2026-12-06); no resets: a new ${EVAL_FEE} evaluation replaces a reset and restarts the 30-day clock"); say("=" * 160)
+    for era, sel in (('2013-19', M.keep & G_isA()), ('2019-26', M.keep & ~G_isA())):
+        for cb in (4, 6, 7, 8, 10, 12):
+            u, w = arrays(cb * M.band, sel); nt = (u != 0).astype(float); X_, W_, _ = BL.paths(BL.N_WIN, u, w, nt, 1, BL.SEED_REPORT)
+            ok, nres, when = PR.evaluation_t(BL, X_, W_, a['dd'], a['dll'], a['target']); p = ok.mean()
+            say(f"   {era} 50K band {cb:2d}: pass per ${EVAL_FEE} evaluation {p:4.0%}, within 3 evaluations {1 - (1 - p) ** 3:4.0%}, within 5 {1 - (1 - p) ** 5:4.0%}, "
+                f"median sessions to pass {np.median(when[ok]) if ok.any() else float('nan'):3.0f}, evaluations per pass {1 / p:4.2f}, cost per funded account ${EVAL_FEE / p + ACTIVATION:,.0f}")
+    BL.RESET_MIN_LEFT = keep; X.SIDE = ORIG; say(f"run {time.time() - t0:.0f} s"); L.flush()
+
+
 def G_isA():
     return np.asarray(L.G.isA)
 
@@ -153,4 +170,5 @@ if __name__ == '__main__':
     if len(sys.argv) > 1 and sys.argv[1] == 'eras': eras()
     elif len(sys.argv) > 1 and sys.argv[1] == 'option1': option1()
     elif len(sys.argv) > 1 and sys.argv[1] == 'policies': policies()
+    elif len(sys.argv) > 1 and sys.argv[1] == 'prices': prices()
     else: main()
