@@ -114,6 +114,37 @@ def option1():
     X.SIDE = ORIG; say(f"run {time.time() - t0:.0f} s"); L.flush()
 
 
+def eval_policy(BL, a, u1, w1, nt, size_of, own_stop=None):
+    Xc, _ = BL.BR.boot_paths(BL.N_WIN, BL.N_PATHS, u1, nt, seed=BL.SEED_REPORT); Wc, _ = BL.BR.boot_paths(BL.N_WIN, BL.N_PATHS, w1, nt, seed=BL.SEED_REPORT)
+    n_p, n_d = Xc.shape; bal = np.zeros(n_p); hi = np.zeros(n_p); alive = np.ones(n_p, bool); ok = np.zeros(n_p, bool); nres = np.zeros(n_p)
+    for t in range(n_d):
+        m = size_of(bal); x = Xc[:, t] * m; w = Wc[:, t] * m
+        if own_stop is not None:
+            hit = w <= -own_stop; x = np.where(hit, -own_stop, x); w = np.maximum(w, -own_stop)
+        x, w = BL.day(x, w, a['dll'])
+        br = alive & (bal + w < hi - a['dd']); bal = np.where(alive & ~br, bal + x, bal)
+        rs = br & ((n_d - 1 - t) >= BL.RESET_MIN_LEFT); nres += rs; bal[rs] = 0.0; hi[rs] = 0.0; br &= ~rs; alive &= ~br
+        hi = np.where(alive, np.maximum(hi, bal), hi); hit = alive & (bal >= a['target']); ok |= hit; alive &= ~hit
+    return ok.mean(), nres.mean()
+
+
+def policies():
+    t0 = time.time(); C.load(); M = C.M; sys.path.insert(0, L.TR.RESEARCH)
+    import biglever as BL, bulenox_routes as BR
+    L.OUT = os.path.join(HERE, 'E5P_BAND_NOW.txt'); X.SIDE = lambda t: ORIG(t - 2.35 + 3.01); a = BR.SIZES['50K']
+    say(); say("=" * 160); say(f"EVALUATION SIZING POLICIES (account policies, not trials)  e5p_band_now.py policies  {pd.Timestamp.now():%Y-%m-%d %H:%M}  50K Option 2, band leg, 2.35 ticks + $0.94, resets $78"); say("=" * 160)
+    P = (('P0 8 micros fixed', lambda b: 8.0, None), ('P0b 6 micros fixed', lambda b: 6.0, None),
+         ('P1 8 micros, 4 once up $1,500', lambda b: np.where(b >= 1500, 4.0, 8.0), None),
+         ('P2 8 micros, own daily stop -$700', lambda b: 8.0, 700.0),
+         ('P3 6 micros, 8 once up $1,000', lambda b: np.where(b >= 1000, 8.0, 6.0), None))
+    for era, sel in (('2013-19', M.keep & G_isA()), ('2019-26', M.keep & ~G_isA())):
+        u1, w1 = arrays(M.band, sel); nt = (u1 != 0).astype(float)
+        for nm, f, st in P:
+            p, r = eval_policy(BL, a, u1, w1, nt, f, st); fees = (a['qual'] + BL.RESET_FEE * r) / p if p > 0 else np.inf
+            say(f"   {era} {nm:36s}: pass a try {p:4.0%}, within 3 tries {1 - (1 - p) ** 3:4.0%}, resets a try {r:.2f}, fees per pass ${fees:,.0f}")
+    X.SIDE = ORIG; say(f"run {time.time() - t0:.0f} s"); L.flush()
+
+
 def G_isA():
     return np.asarray(L.G.isA)
 
@@ -121,4 +152,5 @@ def G_isA():
 if __name__ == '__main__':
     if len(sys.argv) > 1 and sys.argv[1] == 'eras': eras()
     elif len(sys.argv) > 1 and sys.argv[1] == 'option1': option1()
+    elif len(sys.argv) > 1 and sys.argv[1] == 'policies': policies()
     else: main()
