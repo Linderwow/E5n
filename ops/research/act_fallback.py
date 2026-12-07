@@ -95,16 +95,22 @@ def runs(tr):
 
 
 def main():
-    t0 = time.time(); say(); say("=" * 160); say(f"ACT  ACTIVITY FALLBACK FOR A BULENOX MASTER  act_fallback.py  {pd.Timestamp.now():%Y-%m-%d %H:%M}  band leg live rules, 1 micro, $ at MNQ {PREF:,.0f}, 3.01 ticks a side"); say("=" * 160)
+    t0 = time.time(); say(); say("=" * 160); say(f"ACT  ACTIVITY FALLBACK FOR A BULENOX MASTER  act_fallback.py  {pd.Timestamp.now():%Y-%m-%d %H:%M}  band leg live rules, 1 micro, $ at MNQ {PREF:,.0f}, 3.01 ticks a side; $ = points / RAW 09:30 price (re-run 2026-12-07: the first run divided by the back-adjusted price)"); say("=" * 160)
+    import e5c_fast as C
+    C.load(); raw = pd.Series(C.M.o930, index=C.M.dates)
+
+    def rawed(R):
+        off = (R.open930 - raw.reindex(R.index)).ffill().bfill(); R = R.copy(); R['open930'] = R.open930 - off
+        return R
     for nm, era in (('NQ', '2013-19'), ('MNQ', '2019-26')):
         df = BT.load(nm); ref = B.run(df, live=True); base = run_act(df)
         j = ref.join(base, rsuffix='_c'); same = bool((np.abs(j.points - j.points_c) < 1e-9).all() and (j.sides == j.sides_c).all() and len(ref) == len(base))
         say(f"   {era}: parity of the research copy (V = 1) with e5n_band.run: {'EXACT' if same else 'DIFFERENT'} ({len(ref)} sessions)")
-        lo = '2013-01-01' if nm == 'NQ' else '2019-05-06'; b = base[base.index >= lo]; ub = usd(b); yrs = len(b) / 252
+        lo = '2013-01-01' if nm == 'NQ' else '2019-05-06'; b = rawed(base[base.index >= lo]); ub = usd(b); yrs = len(b) / 252
         r0 = runs((b.sides > 0).values)
         say(f"      baseline: ${ub.mean() * 252:,.0f}/yr, max DD ${(np.maximum.accumulate(ub.cumsum()) - ub.cumsum()).max():,.0f}, days traded {(b.sides > 0).mean():.0%}, dry runs >= 5: {(r0 >= 5).sum() / yrs:.1f} a year, longest {r0.max()}")
         for code, K, V in (('ACT1', 3, 0.0), ('ACT2', 3, 0.5), ('ACT3', 2, 0.0)):
-            x = run_act(df, K, V); x = x[x.index >= lo]; ux = usd(x); rr = runs((x.sides > 0).values)
+            x = run_act(df, K, V); x = rawed(x[x.index >= lo]); ux = usd(x); rr = runs((x.sides > 0).values)
             d = (ux - ub).values; t = d.mean() / d.std() * np.sqrt(len(d)) if d.std() > 0 else 0.0
             ddx = (np.maximum.accumulate(ux.cumsum()) - ux.cumsum()).max(); ddb = (np.maximum.accumulate(ub.cumsum()) - ub.cumsum()).max()
             fb = x[x.mult < 1]; fbu = usd(fb)
