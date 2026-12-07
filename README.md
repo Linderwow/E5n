@@ -90,6 +90,7 @@ continuous series.
 | Model leg x | 1 | Group "3. Leg sizes (advanced)": the forecast leg trades this many times Contracts. 0 switches the leg off. |
 | 15-minute check | on | The forecast leg needs the same sign from the 15-minute model. |
 | Band leg x | 1 | Group "3. Leg sizes (advanced)": the band leg trades this many times Contracts. 0 switches the leg off; the evaluation setup uses 6. |
+| Activity after quiet sessions | 0 | Group "3. Leg sizes (advanced)": 0 is off, as tested. N: once the band leg has gone N sessions in a row without a trade, its band is the 09:30 open / prior close level itself (no added width) until a session trades. For a funded account that must show a trade every few sessions; leave 0 on a simulation or evaluation account. |
 | Warm-up sessions | 20 | Complete sessions needed in the loaded history before the first trade. |
 | Daily loss stop | 0 | Flat for the rest of the day once the day's loss reaches this many dollars. 0 is off, as tested. |
 | Model file | blank | Blank uses `Documents\NinjaTrader 8\e5n\e5n_models.txt`. |

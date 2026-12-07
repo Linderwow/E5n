@@ -541,7 +541,7 @@ namespace E5nLib
 		public const int Look = 14, Gate = 4, Slots = 78;
 		public const double Chandelier = 3.0, A20 = 2.0 / 21.0, A50 = 2.0 / 51.0, A200 = 2.0 / 201.0;
 
-		readonly int warmup;
+		readonly int warmup, activity;
 		long bars5;
 		double e50, e200, atr, lastClose5;
 		bool hasBar;
@@ -549,7 +549,7 @@ namespace E5nLib
 		double bo, bh, bl, bc, bv;
 		DateTime day = DateTime.MinValue;
 		bool dayOn, dayTrade, hasEma, hasEmaSnap;
-		int nb, dir, viol, pendTarget;
+		int nb, dir, viol, pendTarget, dry;
 		double o0, hi, lo, cumTpV, cumV, ema20, ema20Snap, dayLast, prevClose = double.NaN;
 		readonly double[][] hist = new double[Look][];
 		int histCount, histHead;
@@ -562,13 +562,17 @@ namespace E5nLib
 		public int Days { get; private set; }
 		public long OvernightBars { get; private set; }
 		public bool TradingDay { get { return dayOn && dayTrade; } }
+		public int Activity { get { return activity; } }
+		public int QuietSessions { get { return dry; } }
+		public bool Fallback { get; private set; }
 		public bool DayClosed;
 		public DateTime ClosedDate;
 		public double ClosedPoints, ClosedSides;
 
-		public E5nBand(int warmupDays)
+		public E5nBand(int warmupDays, int activityAfter = 0)
 		{
 			warmup = Math.Max(Look, warmupDays);
+			activity = Math.Max(0, activityAfter);
 			for (int i = 0; i < Look; i++) hist[i] = new double[Slots];
 		}
 
@@ -608,12 +612,14 @@ namespace E5nLib
 			if (!rth) { OvernightBars++; return Target; }
 			if (date != day)
 			{
+				if (dayOn && dayTrade) dry = sides > 0 ? 0 : dry + 1;
 				Commit();
-				day = date; dayOn = m == 575; nb = 0;
+				day = date; dayOn = m == 575; nb = 0; Fallback = false;
 				if (!dayOn) return Target;
 				o0 = o; cumTpV = 0; cumV = 0; ema20Snap = ema20; hasEmaSnap = hasEma; points = 0; sides = 0; DayClosed = false;
 				for (int i = 0; i < Slots; i++) cur[i] = double.NaN;
 				dayTrade = Days >= warmup && !double.IsNaN(prevClose) && !E5nCalendar.IsShortDay(date);
+				Fallback = dayTrade && activity > 0 && dry >= activity;
 				if (dayTrade)
 				{
 					hi = Math.Max(o0, prevClose); lo = Math.Min(o0, prevClose);
@@ -625,7 +631,7 @@ namespace E5nLib
 							double x = hist[(histHead + q) % Look][j];
 							if (!double.IsNaN(x)) { sum += x; cnt++; }
 						}
-						sg[j] = cnt < 7 ? double.NaN : sum / cnt;
+						sg[j] = cnt < 7 ? double.NaN : Fallback ? sum / cnt * 0.0 : sum / cnt;
 					}
 				}
 			}

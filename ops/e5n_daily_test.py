@@ -90,6 +90,17 @@ try:
     fake_log2(tmp, dec, marks, bad_last=2); r = D.strategy_logs(dec, marks)[0]['MNQ_Backtest']; bdl = r.get('band_diff_last', [])
     check("T53 band decisions that differ from Python on the last session are listed with time, both values and the distance to Python's band; none when all match",
           len(bdl) == 2 and all('live 9 / Python' in s and "pts from Python's band" in s for s in bdl) and r['band_same'] >= 0.97 * r['band_compared'] and clean == [], f"{bdl} / clean {clean}")
+    lg56 = os.path.join(tmp, 'logs'); ev56 = os.path.join(lg56, 'E5n_events_MNQ_Backtest.txt'); head56 = '|live|Sim101|contracts 1, band-leg contracts 1, band days 30, account mode '; acts = [D.tag_activity(lg56, 'MNQ_Backtest')]
+    for body in ('2026-12-01 09:00:00' + head56 + 'Fixed',
+                 '2026-12-01 09:00:00' + head56 + 'Fixed, activity after 3' + chr(10) + '2026-12-02 09:30:00|sizing|Sim101|mode Funded, activity after 9' + chr(10)
+                 + '2026-12-03 09:00:00' + head56 + 'Funded (start 50000, max units 4, known high 0, band only until lock on), activity after 2' + chr(10) + '2026-12-03 16:10:00|terminated|Sim101|position Flat x0'):
+        open(ev56, 'w').write(body + chr(10)); acts.append(D.tag_activity(lg56, 'MNQ_Backtest'))
+    marks2 = D.band_days(cont, 2)[1]; calls = []; fake_log2(tmp, dec, marks2)
+    r2 = D.strategy_logs(dec, marks, band_for=lambda k: (calls.append(k), marks2)[1])[0]['MNQ_Backtest']; r0 = D.strategy_logs(dec, marks)[0]['MNQ_Backtest']
+    os.remove(ev56); r1 = D.strategy_logs(dec, marks, band_for=lambda k: (calls.append(k), marks2)[1])[0]['MNQ_Backtest']
+    check("T56 activity setting: read from the tag's latest 'live' line (none, no such text = 0; the newest of two wins); a tag at 2 is compared with the Python band leg at 2, a tag at 0 as before",
+          acts == [0, 0, 2] and calls == [2] and r2['band_same'] == r2['band_compared'] > 0 and r2.get('band_activity') == 2 and r0['band_same'] < r0['band_compared']
+          and r1['band_same'] == r0['band_same'] and 'band_activity' not in r1 and 'band_activity' not in r0, f"{acts} {calls} {r2} {r0} {r1}")
 finally:
     D.NT_E5N = keep_dir; shutil.rmtree(tmp, ignore_errors=True)
 import json as _json

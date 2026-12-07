@@ -4,7 +4,7 @@ runs the C# engine on the same bars as a cross-check, reads the strategy's own l
 appends the forward ledger.
     python e5n_daily.py          one run; writes ops\data\e5n_ledger.csv, e5n_daily_status.json, e5n_daily_log.txt
 """
-import os, sys, glob, json, hashlib, subprocess, datetime as dt
+import os, re, sys, glob, json, hashlib, subprocess, datetime as dt
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import numpy as np, pandas as pd
@@ -145,8 +145,8 @@ def python_days(S, M, M15=None):
     return out, pd.DataFrame(dec, columns=['date', 'minute', 'base', 'target', 'forecast', 'check', 'close'])
 
 
-def band_days(cont):
-    marks = []; R = B.run(B.five(cont), live=True, warmup=WARMUP, bars=marks)
+def band_days(cont, activity=0):
+    marks = []; R = B.run(B.five(cont), live=True, warmup=WARMUP, bars=marks, activity=activity)
     out = {d.date(): dict(pts=round(float(r.points), 2), trips=float(r.sides) / 2) for d, r in R.iterrows()}
     tg = pd.concat(marks, ignore_index=True) if marks else pd.DataFrame(columns=['time', 'target'])
     return out, tg
@@ -207,12 +207,25 @@ def band_diffs(b, day):
     return out
 
 
-def strategy_logs(dec, band_marks):
+def tag_activity(logs, tag):
+    try:
+        with open(os.path.join(logs, f'E5n_events_{tag}.txt'), encoding='utf-8', errors='replace') as fh: ev = [ln.split('|', 3) for ln in fh.read().splitlines() if ln.count('|') >= 3]
+    except OSError: return 0
+    live = [e[3] for e in ev if e[1] == 'live']
+    m = re.search(r', activity after (\d+)', live[-1]) if live else None
+    return int(m.group(1)) if m else 0
+
+
+def band_key(band_marks):
+    return band_marks.assign(d=band_marks.time.dt.strftime('%Y-%m-%d'), minute=band_marks.time.dt.hour * 60 + band_marks.time.dt.minute - 570).set_index(['d', 'minute'])[['target'] + [k for k in ('ub', 'lb') if k in band_marks.columns]].rename(
+        columns={'target': 'py_band', 'ub': 'py_ub', 'lb': 'py_lb'}) if len(band_marks) else pd.DataFrame(columns=['py_band'])
+
+
+def strategy_logs(dec, band_marks, band_for=None):
     out = {}; logs = os.path.join(NT_E5N, 'logs')
     key = dec.assign(d=pd.to_datetime(dec.date).dt.strftime('%Y-%m-%d')).set_index(['d', 'minute'])[['base', 'target', 'close']].rename(
         columns={'base': 'py_base', 'target': 'py_target', 'close': 'py_close'})
-    bm = band_marks.assign(d=band_marks.time.dt.strftime('%Y-%m-%d'), minute=band_marks.time.dt.hour * 60 + band_marks.time.dt.minute - 570).set_index(['d', 'minute'])[['target'] + [k for k in ('ub', 'lb') if k in band_marks.columns]].rename(
-        columns={'target': 'py_band', 'ub': 'py_ub', 'lb': 'py_lb'}) if len(band_marks) else pd.DataFrame(columns=['py_band'])
+    bms = {0: band_key(band_marks)}
     for f in sorted(glob.glob(os.path.join(logs, 'E5n_decisions_*.csv'))):
         tag = os.path.basename(f)[len('E5n_decisions_'):-4]
         if '_to_' in tag: continue
@@ -227,6 +240,10 @@ def strategy_logs(dec, band_marks):
                      file_time=dt.datetime.fromtimestamp(os.path.getmtime(f)).strftime('%Y-%m-%d %H:%M'))
             if v2:
                 c = j[j.check.notna()]; r['check_compared'] = int(len(c)); r['check_same'] = int((c.target.astype(int) == c.py_target).sum())
+                act = tag_activity(logs, tag) if band_for is not None else 0
+                if act not in bms: bms[act] = band_key(band_for(act))
+                bm = bms[act]
+                if act: r['band_activity'] = act
                 b = x[x.band.notna()].assign(d=lambda q: q.date.astype(str)).join(bm, on=['d', 'minute'], how='inner')
                 r['band_compared'] = int(len(b)); r['band_same'] = int((b.band.astype(int) == b.py_band.astype(int)).sum())
                 r['band_diff_last'] = band_diffs(b, str(x.date.max()))
@@ -322,7 +339,7 @@ def main():
         if d_ in py:
             b_ = bd.get(d_, dict(pts=0.0, trips=0.0)); now_book = usd(py[d_]['chk_pts'], py[d_]['chk_trips'], d_) + usd(b_['pts'], b_['trips'], d_)
             if abs(now_book - float(r_.book_usd)) > 1.0: restated.append((str(d_), float(r_.book_usd), round(now_book, 2)))
-    logs, st = strategy_logs(dec, marks)
+    logs, st = strategy_logs(dec, marks, band_for=lambda act: band_days(cont, act)[1])
     live_st = [v for k, v in st.items() if 'Backtest' not in k and isinstance(v, dict) and 'contracts' in v]
     model_off = bool(live_st) and all(v.get('contracts') == 0 for v in live_st)
     ck_ledger = CK.ledger(L, model_off=model_off); ck_shadow = CK.shadow(shadow if shadow.get('sessions') else None)

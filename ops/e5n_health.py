@@ -130,6 +130,23 @@ def account_checks(tag, st, ev):
     return P, W, acc
 
 
+def activity_checks(tag, st, fx, days, since=None, limit=5):
+    P, W = [], []; mode = st.get('account_mode') or 'Fixed'; act = int(st.get('band_activity') or 0)
+    if mode == 'Fixed': return P, W, None
+    if mode != 'Funded':
+        if act: W.append(f"{tag}: 'Activity after quiet sessions' is {act} on an evaluation account - it belongs on a funded account only (0 = as tested)")
+        return P, W, None
+    if not act: W.append(f"{tag}: funded account with 'Activity after quiet sessions' at 0 - the band leg can go {limit} or more sessions without a trade; set it to 2 on a funded account")
+    traded = sorted(set(fx.time_et.astype(str).str.slice(0, 10))) if fx is not None and len(fx) else []
+    ref = traded[-1] if traded else since
+    if ref is None: return P, W, None
+    quiet = sum(1 for d in days if d > ref)
+    if quiet >= limit: P.append(f"{tag}: {quiet} trading days without a fill (last {ref}) - the funded account's rule of a trade every {limit} trading days is broken; contact the firm before trading on")
+    elif quiet == limit - 1: P.append(f"{tag}: {quiet} trading days without a fill (last {ref}) - the next session MUST trade or the funded account breaks its rule of a trade every {limit} trading days")
+    elif quiet == limit - 2: W.append(f"{tag}: {quiet} trading days without a fill (last {ref}) - 2 sessions left under the funded account's rule of a trade every {limit} trading days")
+    return P, W, quiet
+
+
 def nt_log_lines(nt_root, day):
     files = sorted(glob.glob(os.path.join(nt_root, 'log', f"log.{str(day).replace('-', '')}.[0-9][0-9][0-9][0-9][0-9].txt")))
     out = []
@@ -442,6 +459,11 @@ def check(now, bars, logs_dir, own_dir, rec_dir, disks=('C:\\', 'D:\\'), free_gb
                 if c1.ticks.mean() > 4.0: W.append(f"{tag}: fills on {last} cost {c1.ticks.mean():+.2f} ticks a side against the decision bar's close (2.35 assumed)")
             slow = fill_delays(fx, last)
             if slow: W.append(f"{tag}: {len(slow)} fill(s) on {last} came more than 3 s after the decision minute (" + ', '.join(f"{a} +{s:g} s" for a, s in slow[:5]) + ") - order routing or the feed was slow")
+        if st is not None:
+            done = now.hour * 60 + now.minute >= 16 * 60 + 5
+            days = sorted({str(d) for d in pd.to_datetime(bars.date).dt.date.unique() if d < today or (d == today and done)}) if len(bars) else []
+            qP, qW, quiet = activity_checks(tag, st, fx, days, since=ev[0][0][:10] if ev else None); P += qP; W += qW
+            if quiet is not None: r['days_without_fill'] = quiet
         acct = tag.split('_', 1)[1] if '_' in tag else tag
         aP, aW, aI = nt_log_audit(os.path.dirname(os.path.dirname(logs_dir)), acct, last, fx if fx is not None else None)
         P += aP; W += aW; r.update(aI)
@@ -497,7 +519,7 @@ def check(now, bars, logs_dir, own_dir, rec_dir, disks=('C:\\', 'D:\\'), free_gb
         if st_.get('tick_errors'): W.append(f"{tag}: the tick writer reported {st_['tick_errors']} write error(s)")
         if (st_.get('tick_queue') or 0) > 200000: W.append(f"{tag}: {st_['tick_queue']:,} ticks waiting to be written - the disk is not keeping up")
         if st_.get('account_mode', 'Fixed') == 'Fixed':
-            drift = [f"{k} {st_.get(k)} (tested {v})" for k, v in (('size', 1), ('contracts', 1), ('check15', True), ('band_contracts', 1), ('max_daily_loss', 0)) if k in st_ and st_.get(k) != v and not (k == 'contracts' and st_.get(k) == 0)]
+            drift = [f"{k} {st_.get(k)} (tested {v})" for k, v in (('size', 1), ('contracts', 1), ('check15', True), ('band_contracts', 1), ('max_daily_loss', 0), ('band_activity', 0)) if k in st_ and st_.get(k) != v and not (k == 'contracts' and st_.get(k) == 0)]
             if drift: W.append(f"{tag}: settings differ from the tested book the forward ledger assumes - " + ', '.join(drift))
         if 'depth_written' in st_:
             I[tag].update(depth_written=st_.get('depth_written'), depth_errors=st_.get('depth_errors'))

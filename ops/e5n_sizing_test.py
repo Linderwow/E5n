@@ -118,6 +118,15 @@ def main():
     fc = H.fill_costs(fx, tmp)
     rec('nightly: fill cost vs the decision bar close, per contract (buy +2 ticks x2, sell +1, short -1 tick better)', list(fc.ticks) == [2.0, 2.0, 1.0, -1.0], str(list(fc.ticks)))
     import shutil; shutil.rmtree(tmp, ignore_errors=True)
+    days = ['2026-11-16', '2026-11-17', '2026-11-18', '2026-11-19', '2026-11-20', '2026-11-23']; fa = dict(account_mode='Funded', band_activity=2)
+    q = [H.activity_checks('ACC', fa, fx, days[:k]) for k in (3, 4, 5, 6)]
+    off = H.activity_checks('ACC', dict(account_mode='Funded'), fx, days[:2]); ev_ = H.activity_checks('ACC', dict(account_mode='Evaluation', band_activity=2), fx, days)
+    sim = H.activity_checks('ACC', dict(account_mode='Fixed', band_activity=2), fx, days); new = H.activity_checks('ACC', fa, None, days, since='2026-11-17')
+    rec('nightly: trading days without a fill on a funded account (2 quiet, 3 warned, 4 and 5 are problems; setting 0 on a funded account and 2 on an evaluation are warned; '
+        'simulation adds nothing; no fills yet counts from the first start)',
+        [x[2] for x in q] == [2, 3, 4, 5] and not q[0][0] and not q[0][1] and not q[1][0] and len(q[1][1]) == 1 and '2 sessions left' in q[1][1][0] and len(q[2][0]) == 1 and 'MUST trade' in q[2][0][0]
+        and len(q[3][0]) == 1 and 'is broken' in q[3][0][0] and off[2] == 1 and any("at 0" in w for w in off[1]) and not off[0] and ev_[2] is None and len(ev_[1]) == 1 and sim == ([], [], None)
+        and new[2] == 4 and len(new[0]) == 1, f"{q} {off} {ev_} {sim} {new}"[:300])
     ok = all(R); print('ALL PASS' if ok else f'{R.count(False)} FAILED'); return 0 if ok else 1
 
 

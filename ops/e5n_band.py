@@ -19,7 +19,7 @@ def is_short(d):
     d = pd.Timestamp(d).date(); return d in CAL.short_days(d.year)
 
 
-def run(df5, live=False, warmup=LOOK, bars=None, gate=None, force=None, extra=None, pyramid=None, look=LOOK, checks=CHECKS, lunch=LUNCH):
+def run(df5, live=False, warmup=LOOK, bars=None, gate=None, force=None, extra=None, pyramid=None, look=LOOK, checks=CHECKS, lunch=LUNCH, activity=0):
     df = df5.sort_values('time').reset_index(drop=True); t = pd.DatetimeIndex(df.time); n = len(df)
     etmin = (t.hour * 60 + t.minute).values.astype(int)
     o, h, l, c, v = (df[x].values.astype(float) for x in ('open', 'high', 'low', 'close', 'volume'))
@@ -29,7 +29,7 @@ def run(df5, live=False, warmup=LOOK, bars=None, gate=None, force=None, extra=No
     s_ = pd.Series(c); q = np.sign(s_.ewm(span=50, adjust=False).mean() - s_.ewm(span=200, adjust=False).mean()).to_numpy()
     rth = (etmin > 570) & (etmin <= 960); idx = np.flatnonzero(rth); dd = t.normalize().values[idx]
     brk = np.r_[0, np.flatnonzero(dd[1:] != dd[:-1]) + 1, len(idx)]
-    hist = []; pc = np.nan; e20 = None; k = 0; rows = []
+    hist = []; pc = np.nan; e20 = None; k = 0; rows = []; dry = 0
     for a, b in zip(brk[:-1], brk[1:]):
         ii = idx[a:b]; M = etmin[ii]; nb = len(ii); date = pd.Timestamp(dd[a])
         if M[0] != 575 or (not live and nb < 30): continue
@@ -43,6 +43,7 @@ def run(df5, live=False, warmup=LOOK, bars=None, gate=None, force=None, extra=No
             with np.errstate(invalid='ignore'), np.testing.suppress_warnings() as sup:
                 sup.filter(RuntimeWarning); mu = np.nanmean(blk, axis=0)
             mu[cnt < max(1, (look + 1) // 2)] = np.nan; sg = mu[slot]
+            if activity > 0 and dry >= activity: sg = sg * 0.0
             vw = np.cumsum((H + L + C) / 3 * V) / np.maximum(np.cumsum(V), 1)
             hi, lo = max(O[0], pc), min(O[0], pc)
             st = dict(s=0.0, ref=0.0, p=0.0, vol=0.0, d=0, e1=0.0, ext=0.0, w=0.0, added=True); viol = 0
@@ -98,6 +99,7 @@ def run(df5, live=False, warmup=LOOK, bars=None, gate=None, force=None, extra=No
                     if live: fill(0.0, o[ii[-1] + 1] if ii[-1] + 1 < n else C[-1])
                     else: fill(0.0, C[flat_i])
             rows.append((date, st['p'], st['vol'], O[0]))
+            dry = 0 if st['vol'] > 0 else dry + 1
             if bars is not None:
                 bars.append(pd.DataFrame({'time': t[ii], 'target': tg, 'q': q[ii], 'close': C, 'ub': hi * (1 + sg), 'lb': lo * (1 - sg), 'vw': vw, 'ema': E, 'atr': A}))
         if nb >= 30:
