@@ -52,7 +52,12 @@ def sh(x, k):
     return np.r_[np.full(k, np.nan), x[:-k]]
 
 
-def zones(d, b):
+def zvol(d, tf):
+    key = d.tday if tf == 1440 else (d.t + (360 if tf == 240 else 0)) // tf; st = np.r_[0, np.flatnonzero(key[1:] != key[:-1]) + 1]
+    return np.add.reduceat(d.v, st)
+
+
+def zones(d, b, v=None):
     o, h, l, c = b.o, b.h, b.l, b.c; n = b.n; body = c - o; ab = np.abs(body); rng = h - l; A = np.r_[np.nan, b.atr[:-1]]
     with np.errstate(invalid='ignore'):
         n1 = sh(ab, 1) <= 0.5 * A; n2 = n1 & (sh(ab, 2) <= 0.5 * A); n3 = n2 & (sh(ab, 3) <= 0.5 * A)
@@ -69,6 +74,13 @@ def zones(d, b):
     z.pat = np.where(lin[j] == -side[j], 1, np.where(lin[j] == side[j], 2, 0)); z.share = ab[j] / rng[j]; z.dep = side[j] * (c[j] - P[j]) / A[j]
     z.f = np.searchsorted(d.t, b.tend[j], side='left'); jx = j + 1 + LIFE
     z.fx = np.where(jx < n, np.searchsorted(d.t, b.tstart[np.minimum(jx, n - 1)], side='left'), d.n); z.n = len(j)
+    hh = pd.Series(h).rolling(20).max().shift(1).values; ll = pd.Series(l).rolling(20).min().shift(1).values; lm = (b.tend[j] - 1) % 1440
+    with np.errstate(invalid='ignore', divide='ignore'):
+        z.bos = np.where(side[j] > 0, c[j] > hh[j], c[j] < ll[j]); z.dayo = (lm >= 570) & (lm < 960)
+        if v is None: z.vr = np.ones(len(j)); z.bvr = np.ones(len(j))
+        else:
+            vs = pd.Series(v); m20 = vs.rolling(20).mean().shift(1).values; bm = [vs.rolling(k).mean().shift(1).values for k in (1, 2, 3)]
+            z.vr = v[j] / m20[j]; z.bvr = np.choose(ix, bm)[j] / m20[j]
     return z
 
 
@@ -203,7 +215,7 @@ COLS = ['cell', 'tf', 'exe', 'str', 'pat', 'fresh', 'trig', 'ctx', 'side', 'exit
 def build(d, tf, e, win, b60=None):
     b60 = b60 or BZ.zbars(d, 60); e50 = BZ.ema(b60.c, 50); e200 = BZ.ema(b60.c, 200)
     trend = np.where(b60.ci >= 0, np.sign(e50 - e200)[np.clip(b60.ci, 0, None)], 0.0)
-    b = b60 if tf == 60 else BZ.zbars(d, tf); z = zones(d, b); ev, end = lifecycle(d, z, e); ok = eligible(d, ev, e, win)
+    b = b60 if tf == 60 else BZ.zbars(d, tf); z = zones(d, b, zvol(d, tf) if getattr(d, 'v', None) is not None else None); ev, end = lifecycle(d, z, e); ok = eligible(d, ev, e, win)
     ev = {k_: v[ok] for k_, v in ev.items()}; o = np.argsort(ev['k'], kind='stable'); ev = {k_: v[o] for k_, v in ev.items()}
     k = ev['k']; s = ev['side'].astype(float); zi = ev['zi']; assert (k >= z.f[zi]).all(), 'an event before its zone was known'
     HT = []
@@ -219,8 +231,33 @@ def build(d, tf, e, win, b60=None):
     return z, ev, usd, usd0, xi
 
 
+HORIZ = ((5, 'f5'), (15, 'f15'), (30, 'f30'), (60, 'f60'), (None, 'feod'))
+
+
+def extras(d, k, side, entry, raw):
+    s = side.astype(float); out = {}; idx = np.flatnonzero(d.rth); dd = d.tday[idx]; cut_ = np.flatnonzero(dd[1:] != dd[:-1])
+    st_ = idx[np.r_[0, cut_ + 1]]; en_ = idx[np.r_[cut_, len(idx) - 1]]; hi = np.full(d.n, np.nan); lo = np.full(d.n, np.nan); prc = np.full(d.n, np.nan); pcl = np.nan
+    for a, b_ in zip(st_, en_):
+        hi[a + 1:b_ + 1] = np.maximum.accumulate(d.h[a:b_]); lo[a + 1:b_ + 1] = np.minimum.accumulate(d.l[a:b_]); prc[a:b_ + 1] = pcl; pcl = d.c[b_]
+    b60 = BZ.zbars(d, 60); rng = hi[k] - lo[k]
+    with np.errstate(invalid='ignore', divide='ignore'):
+        out['pd_'] = s * (entry - prc[k]) / raw * 1e4; out['rpos'] = np.where(rng > 0, np.where(s > 0, entry - lo[k], hi[k] - entry) / rng, 0.5)
+        out['a60'] = b60.atr[np.clip(b60.ci[k], 0, None)] / raw * 1e4
+    tk = d.t[k]
+    for h, nm in HORIZ:
+        x = d.send[k] if h is None else np.minimum(k + h, d.send[k]); out[nm] = s * (d.c[x] - entry) / raw * 1e4
+    for pre, sg in (('c', -1), ('n', 1)):
+        ci = np.full(len(k), -1, np.int64)
+        for off in (1, 2, 3, 4):
+            tgt = tk + sg * 1440 * off; i = np.clip(np.searchsorted(d.t, tgt), 0, d.n - 1); okc = (ci < 0) & (d.t[i] == tgt) & d.rth[i] & (d.send[i] >= i); ci[okc] = i[okc]
+        has = ci >= 0; cc = np.clip(ci, 0, None); ce = d.o[cc]; craw = ce - d.shift[cc]
+        for h, nm in HORIZ:
+            xc = d.send[cc] if h is None else np.minimum(cc + h, d.send[cc]); out[pre + nm[1:]] = np.where(has, s * (d.c[xc] - ce) / craw * 1e4, np.nan)
+    return out
+
+
 def worker(args):
-    name, tf, e, want, trigs = args; idle(); t0 = time.time(); d = BZ.load(name); win = [int(pd.Timestamp(x).value // 10 ** 9 // 86400) for x in WINDOWS[name]]
+    name, tf, e, want, trigs = args; idle(); t0 = time.time(); d = BZ.load(name); d.v = np.load(PATHS.bars_1m(name))['v'].astype(float); win = [int(pd.Timestamp(x).value // 10 ** 9 // 86400) for x in WINDOWS[name]]
     days = np.unique(d.tday[d.rth & (d.tday >= win[0]) & (d.tday <= win[1])]); z, ev, usd, usd0, xi = build(d, tf, e, win)
     rows = grade(ev, usd, usd0, xi, days, TFNAME[tf], e, trigs)
     info = dict(tf=tf, e=e, zones=z.n, strong2=int((z.sv >= 2).sum()), rev=int((z.pat == 1).sum()), cont=int((z.pat == 2).sum()), demand=int((z.side > 0).sum()),
@@ -231,7 +268,8 @@ def worker(args):
         tsel = 0 if e == 1 else 2; m = ev['trig'] == tsel; zi = ev['zi'][m]; k = ev['k'][m]
         frame = pd.DataFrame(dict(k=k, x=xi[m, 1], day=ev['day'][m], usd=usd[m, 1].astype(np.float32), tf=float(tf), sv=z.sv[zi], nb=z.nb[zi], thA=z.th[zi] / z.A[zi], pat=z.pat[zi],
                                   share=z.share[zi], dep=z.dep[zi], age=np.log1p((k - z.f[zi]) / float(tf)), q=ev['q'][m], mod=d.md[k], ctx=ev['ctx'][m], nested=ev['nested'][m].astype(np.int8),
-                                  side=ev['side'][m], rpct=ev['R'][m] / ev['raw'][m] * 1e4, model=1 if e == 1 else 2))
+                                  side=ev['side'][m], rpct=ev['R'][m] / ev['raw'][m] * 1e4, model=1 if e == 1 else 2, strong2=ev['strong2'][m], vr=z.vr[zi], bvr=z.bvr[zi],
+                                  bos=z.bos[zi].astype(np.int8), dayo=z.dayo[zi].astype(np.int8), **extras(d, k, ev['side'][m], ev['entry'][m], ev['raw'][m])))
     return rows, info, days, frame
 
 
@@ -361,21 +399,124 @@ def greedy(F):
     return F.iloc[take]
 
 
-def model():
+def events():
+    idle(); t0 = time.time(); T, infos, days, frames = run('nq', want=True); E = pd.concat(frames, ignore_index=True); E.to_pickle(os.path.join(PATHS.CACHE, 'sd_events_nq.pkl'))
+    print(f"{len(E):,} events written, {time.time() - t0:.0f} s")
+
+
+def study():
+    idle(); t0 = time.time(); E = pd.read_pickle(os.path.join(PATHS.CACHE, 'sd_events_nq.pkl')); d = BZ.load('nq'); win = [int(pd.Timestamp(x).value // 10 ** 9 // 86400) for x in WINDOWS['nq']]
+    days = np.unique(d.tday[d.rth & (d.tday >= win[0]) & (d.tday <= win[1])]); nd = len(days); yrs = nd / 252.0; q0 = E.q == 0
+    subs = (('first returns', q0), ('returns 2-3', E.q >= 1), ('explosive', q0 & E.strong2), ('nested', q0 & (E.nested == 1)), ('with trend', q0 & (E.ctx == 1)), ('against trend', q0 & (E.ctx == -1)),
+            ('reversal', q0 & (E.pat == 1)), ('continuation', q0 & (E.pat == 2)), ('volume >= 2x', q0 & (E.vr >= 2)), ('structure break', q0 & (E.bos == 1)), ('overnight origin', q0 & (E.dayo == 0)),
+            ('day origin', q0 & (E.dayo == 1)))
+    rows = []
+    for code, lab, cost in ((1, 'T1 limit at proximal', 0.55), (2, 'T2 rejection', 0.76)):
+        for tf in TFS:
+            base = (E.model == code) & (E.tf == float(tf))
+            for sn, sm in subs:
+                G = E[base & sm]; di = np.searchsorted(days, G.day.values)
+                for h, nm in HORIZ:
+                    f = G[nm].values; c_ = np.nan_to_num(G['c' + nm[1:]].values); n_ = np.nan_to_num(G['n' + nm[1:]].values); dl = np.bincount(di, weights=f, minlength=nd); dc = np.bincount(di, weights=c_, minlength=nd)
+                    dn = np.bincount(di, weights=n_, minlength=nd)
+                    rows.append((lab, cost, TFNAME[tf], sn, nm, len(G) / yrs, float(f.mean()) if len(G) else 0.0, tstat(dl), float(np.nanmean(G['c' + nm[1:]].values)) if len(G) else 0.0, tstat(dc), float(np.nanmean(G['n' + nm[1:]].values)) if len(G) else 0.0, tstat(dn)))
+    R = pd.DataFrame(rows, columns=['entry', 'cost', 'tf', 'subset', 'horizon', 'events_yr', 'mean_bps', 't', 'ctrl_bps', 'ctrl_t', 'next_bps', 'next_t']); R.to_csv(os.path.join(PATHS.CACHE, 'sd_study_nq.csv'), index=False)
+    say(); say("=" * 190); say(f"SD E1  EVENT STUDY, NO STOPS AND NO TARGETS  sd_zones.py  {pd.Timestamp.now():%Y-%m-%d %H:%M}  NQ 2010-07 .. 2019-05; signed return in basis points from the entry, before costs; t on daily sums"); say("=" * 190)
+    say(f"{len(R)} statistics. Bar: t >= 4.0 AND mean above the round trip (0.55 bps after a limit entry, 0.76 after a market entry). Beyond t +3: {int((R.t >= 3).sum())}, beyond t -3: {int((R.t <= -3).sum())}; "
+        f"highest t {R.t.max():+.2f}; passing the bar: {int(((R.t >= 4) & (R.mean_bps > R.cost)).sum())}")
+    tr_ = R.subset.isin(['with trend', 'against trend'])
+    say(f"CONTROL AS REGISTERED (same clock minute and side one session EARLIER): mean {R.ctrl_bps.mean():+.3f} bps, beyond |t| 3: {int((R.ctrl_t.abs() >= 3).sum())} of {len(R)}, {int((R.ctrl_t.abs() >= 3)[tr_].sum())} of them in the two trend "
+        f"subsets -> NOT about zero: the trend flag and the zones are built from the earlier sessions, so this control is inside the conditioning (my design error, see the plan note)")
+    say(f"CLEAN CONTROL (same clock minute and side one session LATER): mean {R.next_bps.mean():+.3f} bps, median t {R.next_t.median():+.2f}, largest |t| {R.next_t.abs().max():.2f}, beyond |t| 3: {int((R.next_t.abs() >= 3).sum())} of {len(R)} "
+        f"(chance alone about {len(R) * 0.0027:.0f})")
+    for lab in R.entry.unique():
+        say(f"{lab} - FIRST RETURNS, mean bps (t) after 5 / 15 / 30 / 60 minutes / to 16:00:")
+        for tfn in [TFNAME[t] for t in TFS]:
+            g = R[(R.entry == lab) & (R.tf == tfn) & (R.subset == 'first returns')]
+            say(f"   {tfn:6s} {g.events_yr.iloc[0]:7.0f} events/yr | " + " | ".join(f"{r.mean_bps:+6.2f} ({r.t:+5.2f})" for _, r in g.iterrows()))
+        say(f"{lab} - BY SUBSET over the 8 timeframes x 5 horizons: median mean bps | share of the 40 positive | best t (where, mean bps)")
+        for sn, _ in subs:
+            g = R[(R.entry == lab) & (R.subset == sn)]; r = g.loc[g.t.idxmax()]
+            say(f"   {sn:18s} {g.mean_bps.median():+6.2f} | {(g.mean_bps > 0).mean():4.0%} | {r.t:+5.2f} ({r.tf} {r.horizon}, {r.mean_bps:+.2f} bps, {r.events_yr:.0f} events/yr)")
+    P_ = R[(R.t >= 4) & (R.mean_bps > R.cost)]
+    for _, r in P_.iterrows(): say(f"   PASSES THE BAR: {r.entry} | {r.tf} | {r.subset} | {r.horizon}: {r.mean_bps:+.2f} bps t {r.t:+.2f} {r.events_yr:.0f} events/yr -> once to MNQ 2019-26")
+    if not len(P_): say("   nothing passes the bar -> no bounce to trade, with or without stops.")
+    say(f"run {time.time() - t0:.0f} s"); flush()
+
+
+def second():
+    from scipy.stats import spearmanr
+    idle(); t0 = time.time(); A = pd.read_csv(os.path.join(PATHS.CACHE, 'sd_cells_nq.csv')); Ab = pd.read_csv(os.path.join(PATHS.CACHE, 'sd_cells_break_nq.csv'))
+    B_, _, days, _ = run('mnqx'); Bb, _, _, _ = run('mnqx', trigs=(4,)); B_.to_csv(os.path.join(PATHS.CACHE, 'sd_cells_mnqx.csv'), index=False); Bb.to_csv(os.path.join(PATHS.CACHE, 'sd_cells_break_mnqx.csv'), index=False)
+    say(); say("=" * 190); say(f"SD E3  SECOND SAMPLE: THE SAME GRIDS ON MNQ 2019-05 .. 2026-10 ({len(days):,} sessions)  sd_zones.py  {pd.Timestamp.now():%Y-%m-%d %H:%M}  descriptive; live cost"); say("=" * 190)
+    cand = []
+    for lab, X, Y in (('BOUNCE (44,640 cells)', A, B_), ('BREAK (11,160 cells)', Ab, Bb)):
+        V = Y[Y.trades_yr >= 5]; M = X.merge(Y, on='cell', suffixes=('_a', '_b')); M2 = M[(M.trades_yr_a >= 20) & (M.trades_yr_b >= 20)]
+        say(f"{lab}: MNQ highest t {Y.t.max():+.2f}; beyond +3: {int((Y.t >= 3).sum())}, beyond -3: {int((Y.t <= -3).sum())}; cells with >= 5 trades a year: positive at live cost {(V.t > 0).mean():.0%}, at zero cost {(V.t0 > 0).mean():.0%}, "
+            f"median t {V.t.median():+.2f}, zero cost {V.t0.median():+.2f}")
+        say("   by timeframe, MNQ median t live | zero cost | best t   (NQ 2010-19 median zero-cost t in brackets):")
+        for tfn in [TFNAME[t] for t in TFS]:
+            g = V[V.tf == tfn]; ga = X[(X.tf == tfn) & (X.trades_yr >= 5)]; say(f"      {tfn:6s} {g.t.median():+.2f} | {g.t0.median():+.2f} | {g.t.max():+.2f}   [{ga.t0.median():+.2f}]")
+        say(f"   same cell in both eras ({len(M2):,} cells with 20+ trades a year in both): rank correlation of t {float(spearmanr(M2.t_a, M2.t_b).statistic):+.2f}, of zero-cost t {float(spearmanr(M2.t0_a, M2.t0_b).statistic):+.2f}; "
+            f"positive at live cost in both {((M2.t_a > 0) & (M2.t_b > 0)).mean():.1%}; t >= 2 in both: {int(((M2.t_a >= 2) & (M2.t_b >= 2)).sum())}")
+        top = X.sort_values('t', ascending=False).head(50).merge(Y[['cell', 't']], on='cell', suffixes=('', '_mnq'))
+        say(f"   the 50 best NQ cells on MNQ: median t {top.t_mnq.median():+.2f}, positive {(top.t_mnq > 0).mean():.0%}, best {top.t_mnq.max():+.2f}")
+        C_ = M[(M.t_a >= 2.5) & (M.t_b >= 2.5) & (M.trades_yr_a >= 20) & (M.trades_yr_b >= 20) & (M.drop5_a >= 2.0) & (M.drop5_b >= 2.0)]; cand.append((lab, C_, 4 if 'BREAK' in lab else None))
+        say(f"   ROUTE C (t >= 2.5, 20+ trades a year, drop-5 t >= 2.0 in BOTH eras): {len(C_)} cells")
+        for _, r in C_.iterrows(): say(f"      NQ t {r.t_a:+.2f} / MNQ t {r.t_b:+.2f}  ${r.usd_yr_a:+,.0f} / ${r.usd_yr_b:+,.0f} a year  {r.cell}")
+    inv = {v: k for k, v in TFNAME.items()}
+    for lab, C_, tr in cand:
+        if not len(C_): continue
+        only = {(inv[r.tf_a], int(r.exe_a)) for _, r in C_.iterrows()}; trigs = (4,) if tr else (0, 1, 2, 3)
+        Es = run('es', only=only, trigs=trigs)[0].set_index('cell'); Ms = run('mes', only=only, trigs=trigs)[0].set_index('cell')
+        for _, r in C_.iterrows():
+            okc = Es.loc[r.cell].t > 0 and Ms.loc[r.cell].t > 0
+            say(f"      ES t {Es.loc[r.cell].t:+.2f}, MES t {Ms.loc[r.cell].t:+.2f} -> {'FORWARD-SHADOW CANDIDATE (not validated, nothing built)' if okc else 'dead'}  {r.cell}")
+    say(f"run {time.time() - t0:.0f} s"); flush()
+
+
+def exitz():
+    import ddm_levers as DDM, e5p_farm as F
+    idle(); t0 = time.time(); Dd = DDM.load(); sh_ = lambda u: float(u.mean() / u.std() * np.sqrt(252)) if u.std() > 0 else 0.0; res = {}
+    say(); say("=" * 190); say(f"SD F2  ZONE EXIT ON THE BAND RULES  sd_zones.py  {pd.Timestamp.now():%Y-%m-%d %H:%M}  Activity 0, 1 micro, live cost; close a position at the 5-minute close that lies inside a live opposing zone "
+                             f"(60 / 240 / daily)"); say("=" * 190)
+    for (nm, era, lo), name in zip(DDM.ERAS, ('nq', 'mnqx')):
+        d = BZ.load(name); HT = htf_zones(d); dd = Dd[era]; zx = set(); base = DDM.days(dd['df'], 0, None, dd['off']); dates = base.index[base.index >= lo]
+        for dt in dates:
+            m0 = int(dt.value // 10 ** 9 // 60)
+            for M in range(575, 960, 5):
+                j = int(np.searchsorted(d.t, m0 + M - 1, side='right')) - 1
+                if j < 0 or m0 + M - 1 - d.t[j] > 5: continue
+                pc = d.c[j]
+                for zh, eh in HT:
+                    live = (zh.f <= j + 1) & (eh > j)
+                    if ((zh.side[live] < 0) & (pc >= zh.P[live]) & (pc <= zh.D[live])).any(): zx.add((dt, int(M), 1))
+                    if ((zh.side[live] > 0) & (pc <= zh.P[live]) & (pc >= zh.D[live])).any(): zx.add((dt, int(M), -1))
+        fl = DDM.days(dd['df'], 0, dict(zexit=zx), dd['off']); rb = F.raw_open(base[base.index >= lo], dd['raw']); rf = F.raw_open(fl[fl.index >= lo], dd['raw'])
+        ub = F.usd(rb)[0]; uf = F.usd(rf)[0]; dif = uf - ub; res[era] = (sh_(ub), sh_(uf), float(dif.mean() / dif.std() * np.sqrt(len(dif))) if dif.std() > 0 else 0.0)
+        say(f"   {era} ({nm}): bars inside an opposing zone {len(zx):,} | baseline Sharpe {sh_(ub):.2f} ${ub.mean() * 252:+,.0f}/yr DD ${DDM.mdd(ub):,.0f} {rb.sides.sum() / 2:.0f} trades | F2 Sharpe {sh_(uf):.2f} ${uf.mean() * 252:+,.0f}/yr "
+            f"DD ${DDM.mdd(uf):,.0f} {rf.sides.sum() / 2:.0f} trades | difference ${dif.mean() * 252:+,.0f}/yr paired t {res[era][2]:+.2f}")
+    a = res['2013-19']; b = res['2019-26']; sel = a[1] >= a[0] + 0.05
+    say(f"   -> {'SELECTED on 2013-19' if sel else 'not selected on 2013-19 (needs Sharpe +0.05)'}" + (f"; confirmation 2019-26 paired t {b[2]:+.2f} (bar 2.0) -> {'CONFIRMED' if b[2] >= 2.0 and b[1] > b[0] else 'not confirmed'}" if sel
+        else f"; 2019-26 shown for information only (paired t {b[2]:+.2f})"))
+    say(f"run {time.time() - t0:.0f} s"); flush()
+
+
+def model(v2=False):
     from sklearn.ensemble import HistGradientBoostingRegressor
     from scipy.stats import spearmanr
-    idle(); t0 = time.time(); E = pd.read_pickle(os.path.join(PATHS.CACHE, 'sd_events_nq.pkl')); E['tf'] = np.log(E.tf); E['yr'] = pd.to_datetime(E.day * 86400, unit='s').dt.year
+    idle(); t0 = time.time(); E = pd.read_pickle(os.path.join(PATHS.CACHE, 'sd_events_nq.pkl')); E['tf'] = np.log(E.tf); feats = FEATS + (['vr', 'bvr', 'bos', 'dayo', 'pd_', 'rpos', 'a60'] if v2 else []); E['yr'] = pd.to_datetime(E.day * 86400, unit='s').dt.year
     d = BZ.load('nq'); win = [int(pd.Timestamp(x).value // 10 ** 9 // 86400) for x in WINDOWS['nq']]; alld = np.unique(d.tday[d.rth & (d.tday >= win[0]) & (d.tday <= win[1])])
     days = alld[alld >= int(pd.Timestamp('2014-01-01').value // 10 ** 9 // 86400)]
-    say(); say("=" * 190); say(f"SD MODEL  ZONE-QUALITY SCORER  sd_zones.py  {pd.Timestamp.now():%Y-%m-%d %H:%M}  walk-forward by year 2014 .. 2019 on NQ, exit 2 R, trade when the predicted net $ is above 0; {len(days):,} sessions"); say("=" * 190)
+    say(); say("=" * 190); say(f"SD {'E2 SCORER v2 (volume, structure break, origin session, premium / discount, place in the range, volatility added)' if v2 else 'MODEL  ZONE-QUALITY SCORER'}  sd_zones.py  {pd.Timestamp.now():%Y-%m-%d %H:%M}  walk-forward by year 2014 .. 2019 on NQ, exit 2 R, trade when the predicted net $ is above 0; {len(days):,} sessions"); say("=" * 190)
     out = {}
-    for code, lab in ((1, 'M1 T1 limit at proximal, 1-minute execution'), (2, 'M2 T2 rejection, 5-minute execution')):
+    for code, lab in ((1, f"{'M3' if v2 else 'M1'} T1 limit at proximal, 1-minute execution"), (2, f"{'M4' if v2 else 'M2'} T2 rejection, 5-minute execution")):
         G = E[E.model == code]; preds = []
         for y in range(2014, 2020):
             tr = G[G.yr < y]; te = G[G.yr == y]
             if not len(te): continue
-            m = HistGradientBoostingRegressor(max_depth=3, max_iter=200, learning_rate=0.05, min_samples_leaf=200, l2_regularization=1.0, random_state=0).fit(tr[FEATS].values, tr.usd.values)
-            preds.append(te.assign(pred=m.predict(te[FEATS].values)))
+            m = HistGradientBoostingRegressor(max_depth=3, max_iter=200, learning_rate=0.05, min_samples_leaf=200, l2_regularization=1.0, random_state=0).fit(tr[feats].values, tr.usd.values)
+            preds.append(te.assign(pred=m.predict(te[feats].values)))
         Pp = pd.concat(preds, ignore_index=True); ic = float(spearmanr(Pp.pred, Pp.usd).statistic)
         def daily(F):
             F = greedy(F); return np.bincount(np.searchsorted(days, F.day.values), weights=F.usd.values, minlength=len(days)), len(F)
@@ -465,7 +606,11 @@ if __name__ == '__main__':
     elif a == 'discover': discover()
     elif a == 'holdout': holdout('_break' if 'break' in sys.argv[2:] else '')
     elif a == 'break': brk()
-    elif a == 'model': model()
+    elif a == 'model': model('v2' in sys.argv[2:])
+    elif a == 'events': events()
+    elif a == 'study': study()
+    elif a == 'second': second()
+    elif a == 'exitz': exitz()
     elif a == 'filter': filt()
     elif a == 'touch': touch()
     else: print(__doc__)

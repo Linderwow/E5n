@@ -36,7 +36,7 @@ def days(df5, K=0, lev=None, off=None):
     g = (lev or {}).get
     k_stop, stop_done, usd_stop, ch, ng, be, tstop, tgt = g('stop'), g('stop_done', False), g('usd_stop'), g('ch', B.CH), g('gate', B.GATE), g('be'), g('tstop'), g('target')
     max_e, after_loss, no_flip, day_stop, day_lock = g('max_entries'), g('after_loss', False), g('no_flip', False), g('day_stop'), g('day_lock')
-    first, last, flat_at, side, width, quiet = g('first', 0), g('last', 10 ** 6), g('flat_at'), g('side', 0), g('width', 1.0), g('quiet'); block = g('block')
+    first, last, flat_at, side, width, quiet = g('first', 0), g('last', 10 ** 6), g('flat_at'), g('side', 0), g('width', 1.0), g('quiet'); block = g('block'); zexit = g('zexit')
     watch = day_stop is not None or day_lock is not None or flat_at is not None
     df = df5.sort_values('time').reset_index(drop=True); t = pd.DatetimeIndex(df.time); n = len(df)
     etmin = (t.hour * 60 + t.minute).values.astype(int)
@@ -97,6 +97,7 @@ def days(df5, K=0, lev=None, off=None):
                         elif st['armed'] and fav <= 0: out = True
                     if tstop is not None and M[i] == st['m1'] + tstop and fav < 0: out = True
                     if tgt is not None and fav >= tgt * st['a1']: out = True
+                    if zexit is not None and (date, int(M[i]), d) in zexit: out = True
                     if out or hard or done:
                         close(nxt); viol = 0
                         if hard and stop_done: done = True
