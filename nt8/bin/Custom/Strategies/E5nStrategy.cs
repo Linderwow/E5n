@@ -17,15 +17,14 @@ namespace NinjaTrader.NinjaScript.Strategies
 	public class E5nStrategy : Strategy
 	{
 		private static readonly CultureInfo CI = CultureInfo.InvariantCulture;
-		private E5nEngine engine;
 		private E5nBand band;
 		private TimeZoneInfo etZone;
-		private string blockNote, logDir, barsDir, statusPath, eventsPath, fillsPath, decisionsPath, liveSince = "", haltNote = "", lastModel = "";
+		private string blockNote, logDir, barsDir, statusPath, eventsPath, fillsPath, decisionsPath, liveSince = "", haltNote = "";
 		private StreamWriter decisionLog;
 		private bool refused, isBacktest, etWarned, halted, undo, addBack, bandOff, barLive, stuckNoted;
-		private DateTime dayKey = DateTime.MinValue, lastBarEt = DateTime.MinValue, barDay = DateTime.MinValue;
-		private double dayStartRealized, lastForecast = double.NaN, lastCheck = double.NaN;
-		private int legModel, legBand, lastNet, lastMinute, decisionsToday, working, workingBar;
+		private DateTime dayKey = DateTime.MinValue, lastBarEt = DateTime.MinValue, barDay = DateTime.MinValue, logDay = DateTime.MinValue;
+		private double dayStartRealized;
+		private int legBand, lastNet, lastMinute, decisionsToday, working, workingBar;
 		private DateTime[] rollDates = new DateTime[0];
 		private double[] rollOffsets = new double[0];
 		private readonly List<string> barBuf = new List<string>();
@@ -37,7 +36,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 		private E5nSizer sizer;
 		private string accountPath;
 		private int units = 1;
-		private bool targetHit, sizedToday, closedToday, balanceWarned, liveAccount, bandOnly, acctMismatch;
+		private bool targetHit, sizedToday, closedToday, balanceWarned, liveAccount, oneUnit, acctMismatch;
 		private int lastAccountPos;
 		private double lastBalance = double.NaN;
 
@@ -46,7 +45,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 			if (State == State.SetDefaults)
 			{
 				Name								= "E5nStrategy";
-				Description							= "E5n: two legs on one-minute MNQ bars, traded as one net position. Model leg: a gradient-boosted forecast of the next 5 minutes, confirmed by a 15-minute forecast. Band leg: breakouts beyond the day's volatility band. Flat at 16:00 ET.";
+				Description							= "E5n: the band leg on one-minute MNQ bars. It trades breakouts beyond the day's volatility band, with the trend, and is flat at 16:00 ET.";
 				Calculate							= Calculate.OnBarClose;
 				IsUnmanaged							= true;
 				IsExitOnSessionCloseStrategy		= true;
@@ -63,14 +62,9 @@ namespace NinjaTrader.NinjaScript.Strategies
 				IsInstantiatedOnEachOptimizationIteration = true;
 
 				Size			= 1;
-				Contracts		= 1;
-				Check15			= true;
-				BandContracts	= 1;
 				ActivityAfter	= 0;
 				WarmupSessions	= 20;
 				MaxDailyLoss	= 0;
-				ModelFile		= "";
-				CheckModelFile	= "";
 				WriteDecisions	= true;
 				WriteBars		= true;
 				WriteTicks		= true;
@@ -84,7 +78,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 				CushionPerUnit	= 3000;
 				MaxUnits		= 4;
 				KnownHighBalance = 0;
-				BandOnlyUntilLock = true;
+				OneUnitUntilLock = true;
 			}
 			else if (State == State.DataLoaded)
 			{
@@ -94,25 +88,12 @@ namespace NinjaTrader.NinjaScript.Strategies
 				isBacktest = acct == "Backtest";
 				string inst = Instrument != null ? Instrument.MasterInstrument.Name : "inst";
 				string root = Path.Combine(Core.Globals.UserDataDir, "e5n");
-				string model = string.IsNullOrWhiteSpace(ModelFile) ? Path.Combine(root, "e5n_models.txt") : ModelFile.Trim();
-				string check = string.IsNullOrWhiteSpace(CheckModelFile) ? Path.Combine(root, "e5n_models_15min.txt") : CheckModelFile.Trim();
 				if (BarsPeriod == null || BarsPeriod.BarsPeriodType != BarsPeriodType.Minute || BarsPeriod.Value != 1)
 					blockNote = string.Format(CI, "the data series is {0} but E5n runs on 1 Minute bars only - set Data Series to Minute, 1 and run again",
 						BarsPeriod == null ? "unknown" : BarsPeriod.Value.ToString(CI) + " " + BarsPeriod.BarsPeriodType);
-				else if (Contracts == 0 && BandContracts == 0)
-					blockNote = "both legs are set to 0 - set 'Model leg x' or 'Band leg x' (group '3. Leg sizes (advanced)') to 1 or more";
 				else if (AccountMode != E5nAccountMode.Fixed && (StartBalance <= 0 || TrailingDrawdown <= 0 || (AccountMode == E5nAccountMode.Evaluation && EvalTarget <= 0) || (AccountMode == E5nAccountMode.Funded && CushionPerUnit <= 0)))
 					blockNote = "account mode " + AccountMode + " needs 'Account start balance', 'Trailing drawdown' and " + (AccountMode == E5nAccountMode.Evaluation ? "'Evaluation target'" : "'Funded: cushion per unit'") + " above 0";
-				else if (!File.Exists(model))
-					blockNote = "model file not found: " + model + " - install it (see the README) or set 'Model file'";
-				else if (Check15 && !File.Exists(check))
-					blockNote = "15-minute check model file not found: " + check + " - install it (see the README), set 'Check model file' or switch '15-minute check' off";
-				else
-				{
-					try { engine = new E5nEngine(E5nModelSet.Load(model), Check15 ? E5nModelSet.Load(check) : null, WarmupSessions); }
-					catch (Exception ex) { blockNote = "model files could not be loaded (" + model + "): " + ex.Message; }
-					if (BandContracts > 0) band = new E5nBand(WarmupSessions, ActivityAfter);
-				}
+				else band = new E5nBand(WarmupSessions, ActivityAfter);
 				if (blockNote == null && !isBacktest)
 				{
 					string other = OtherStrategy();
@@ -131,7 +112,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 					foreach (Rollover r in Instrument.MasterInstrument.RolloverCollection)
 						if (r.ContractMonth.Year * 12 + r.ContractMonth.Month <= loaded) { rd.Add(r.Date.Date); ro.Add(r.Offset); }
 					rollDates = rd.ToArray(); rollOffsets = ro.ToArray();
-					Print(string.Format(CI, "E5nStrategy: merge policy {0}, {1} rollovers up to {2:MM-yy}; model leg sees prices {3}, band leg sees {4}", mp, rollDates.Length, Instrument.Expiry,
+					Print(string.Format(CI, "E5nStrategy: merge policy {0}, {1} rollovers up to {2:MM-yy}; the logs show prices {3}, the band leg sees {4}", mp, rollDates.Length, Instrument.Expiry,
 						undo ? "as traded (back-adjustment removed)" : "as loaded", addBack ? "the continuous series (roll offsets added)" : "the series as loaded"));
 				}
 				catch (Exception ex) { undo = false; addBack = false; Print("E5nStrategy: rollover table not read (" + ex.Message + ") - prices used as loaded"); }
@@ -147,7 +128,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 					if (!isBacktest) accountPath = Path.Combine(logDir, "E5n_account_" + tag + ".json");
 					if (WriteDecisions)
 					{
-						string head = "date,time_et,minute,forecast,base_target,check,target,model,band,net,position,close,adjustment,sessions";
+						string head = "date,time_et,minute,band,net,position,close,adjustment,sessions";
 						bool fresh = isBacktest || !File.Exists(decisionsPath);
 						if (!fresh)
 						{
@@ -186,12 +167,12 @@ namespace NinjaTrader.NinjaScript.Strategies
 			{
 				working = 0;
 				liveSince = ToEt(DateTime.Now).ToString("yyyy-MM-dd HH:mm:ss", CI);
-				LogEvent("live", string.Format(CI, "contracts {10}, model-leg contracts {0}, 15-minute check {1}, band-leg contracts {2}, warm-up sessions {3}, daily loss stop {4:0}, sessions in history {5}, band days {6}, start {7}, on error {8}, account mode {9}, activity after {11}",
-					Contracts, Check15 ? "on" : "off", BandContracts, WarmupSessions, MaxDailyLoss, engine != null ? engine.Sessions : 0, band != null ? band.Days : 0, StartBehavior, RealtimeErrorHandling, AccountText(), Size, ActivityAfter));
+				LogEvent("live", string.Format(CI, "contracts {0}, warm-up sessions {1}, daily loss stop {2:0}, band days {3}, start {4}, on error {5}, account mode {6}, activity after {7}",
+					Size, WarmupSessions, MaxDailyLoss, band != null ? band.Days : 0, StartBehavior, RealtimeErrorHandling, AccountText(), ActivityAfter));
 			}
 			else if (State == State.Realtime)
 			{
-				targetHit = false; units = 1; bandOnly = false; lastBalance = double.NaN; sizedToday = false; closedToday = false;
+				targetHit = false; units = 1; oneUnit = false; lastBalance = double.NaN; sizedToday = false; closedToday = false;
 				liveAccount = !isBacktest && AccountMode != E5nAccountMode.Fixed;
 				sizer = NewSizer(liveAccount ? ReadHigh() : 0.0);
 			}
@@ -230,32 +211,26 @@ namespace NinjaTrader.NinjaScript.Strategies
 			DateTime start = et.AddMinutes(-1);
 			if (start.Date != dayKey)
 			{
-				dayKey = start.Date; halted = false; haltNote = ""; decisionsToday = 0; legModel = 0; sizedToday = false; closedToday = false;
+				dayKey = start.Date; halted = false; haltNote = ""; decisionsToday = 0; sizedToday = false; closedToday = false;
 				dayStartRealized = SystemPerformance.AllTrades.TradesPerformance.Currency.CumProfit;
 			}
 			int cur = Position.MarketPosition == MarketPosition.Long ? Position.Quantity : Position.MarketPosition == MarketPosition.Short ? -Position.Quantity : 0;
 			double shift = Adjustment(start.Date);
 			double adj = undo ? shift : 0.0, add = addBack ? shift : 0.0;
-			E5nDecision d = engine.OnMinute(et, Open[0] - adj, High[0] - adj, Low[0] - adj, Close[0] - adj, Volume[0], ContractKey(start.Date));
-			if (d != null)
+			int m = start.Hour * 60 + start.Minute, p = m - 569;
+			if (m == 570) logDay = E5nCalendar.FullSession(start.Date) ? start.Date : DateTime.MinValue;
+			bool row = logDay == start.Date && p % 5 == 0 && p >= 15 && p <= 385;
+			if (row) { decisionsToday++; lastMinute = p; }
+			legBand = band.OnMinute(et, Open[0] + add, High[0] + add, Low[0] + add, Close[0] + add, Volume[0]);
+			if (!bandOff && band.TradingDay && band.OvernightBars == 0)
 			{
-				decisionsToday++;
-				lastMinute = d.Minute; lastForecast = d.Forecast; lastCheck = d.Check; lastModel = d.Model;
-				if (d.HasForecast) legModel = d.Target;
+				bandOff = true;
+				string note = "the band leg is OFF: the loaded bars have no overnight session, and it needs the full session (trading hours template CME US Index Futures ETH)";
+				Print("E5nStrategy: " + note);
+				try { Log("E5nStrategy: " + note, LogLevel.Error); } catch { }
+				LogEvent("band_off", note, true);
 			}
-			if (band != null)
-			{
-				legBand = band.OnMinute(et, Open[0] + add, High[0] + add, Low[0] + add, Close[0] + add, Volume[0]);
-				if (!bandOff && band.TradingDay && band.OvernightBars == 0)
-				{
-					bandOff = true;
-					string note = "the band leg is OFF: the loaded bars have no overnight session, and it needs the full session (trading hours template CME US Index Futures ETH)";
-					Print("E5nStrategy: " + note);
-					try { Log("E5nStrategy: " + note, LogLevel.Error); } catch { }
-					LogEvent("band_off", note, true);
-				}
-				if (bandOff) legBand = 0;
-			}
+			if (bandOff) legBand = 0;
 			if (MaxDailyLoss > 0 && !halted)
 			{
 				double dayPnl = SystemPerformance.AllTrades.TradesPerformance.Currency.CumProfit - dayStartRealized
@@ -268,10 +243,8 @@ namespace NinjaTrader.NinjaScript.Strategies
 					LogEvent("halt", haltNote);
 				}
 			}
-			int m = start.Hour * 60 + start.Minute;
-			if (m >= 959 || m < 570) legModel = 0;
 			if (AccountMode != E5nAccountMode.Fixed && sizer != null) UpdateAccount(m, cur);
-			int want = halted || targetHit || m >= 959 || m < 570 ? 0 : (legModel * (bandOnly ? 0 : Contracts) + legBand * BandContracts) * units * Size;
+			int want = halted || targetHit || m >= 959 || m < 570 ? 0 : legBand * units * Size;
 			lastNet = want;
 			if (working > 0 && CurrentBar - workingBar >= 2)
 			{
@@ -297,19 +270,17 @@ namespace NinjaTrader.NinjaScript.Strategies
 				lastAccountPos = acct;
 			}
 			if (want != cur && working == 0 && !acctMismatch) Trade(cur, want);
-			if (d != null && decisionLog != null && (isBacktest || State == State.Realtime))
+			if (row && decisionLog != null && (isBacktest || State == State.Realtime))
 			{
 				try
 				{
-					decisionLog.WriteLine(string.Format(CI, "{0:yyyy-MM-dd},{1:HH:mm},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11},{12},{13}", d.Date, et, d.Minute,
-						d.HasForecast ? d.Forecast.ToString("R", CI) : "", d.HasForecast ? d.BaseTarget.ToString(CI) : "", d.HasForecast && !double.IsNaN(d.Check) ? d.Check.ToString("R", CI) : "",
-						d.HasForecast ? d.Target.ToString(CI) : "", d.Model, band != null ? legBand.ToString(CI) : "", want, cur, (Close[0] - adj).ToString(CI), adj.ToString(CI), engine.Sessions));
+					decisionLog.WriteLine(string.Format(CI, "{0:yyyy-MM-dd},{1:HH:mm},{2},{3},{4},{5},{6},{7},{8}", start.Date, et, p, legBand, want, cur, (Close[0] - adj).ToString(CI), adj.ToString(CI), band.Days));
 					if (State == State.Realtime) decisionLog.Flush();
 				}
 				catch { }
 			}
 			if (barsDir != null) LogBar(et, start, Open[0] - adj, High[0] - adj, Low[0] - adj, Close[0] - adj, Volume[0]);
-			if (State == State.Realtime && (d != null || m >= 959 || acctMismatch)) WriteStatus(acctMismatch ? "account_mismatch" : halted ? "halted" : "running");
+			if (State == State.Realtime && (row || m >= 959 || acctMismatch)) WriteStatus(acctMismatch ? "account_mismatch" : halted ? "halted" : "running");
 		}
 
 		private void UpdateAccount(int m, int cur)
@@ -322,13 +293,13 @@ namespace NinjaTrader.NinjaScript.Strategies
 			if (!sizedToday && m >= 570)
 			{
 				sizedToday = true; double b = Balance(); lastBalance = b; sizer.Close(b); units = sizer.Units(b);
-				bandOnly = AccountMode == E5nAccountMode.Funded && BandOnlyUntilLock && sizer.Threshold < LockAbove;
-				if (bandOnly) units = 1;
+				oneUnit = AccountMode == E5nAccountMode.Funded && OneUnitUntilLock && sizer.Threshold < LockAbove;
+				if (oneUnit) units = 1;
 				if (sizer.TargetReached(b)) targetHit = true;
 				if (liveAccount) WriteHigh();
-				LogEvent("sizing", string.Format(CI, "mode {0}, balance {1}, highest close {2:0.00}, threshold {3:0.00}, cushion {4}, units {5} (model {6}, band {7}){8}", AccountMode,
+				LogEvent("sizing", string.Format(CI, "mode {0}, balance {1}, highest close {2:0.00}, threshold {3:0.00}, cushion {4}, units {5} ({6} micros){7}", AccountMode,
 					double.IsNaN(b) ? "unknown" : b.ToString("0.00", CI), StartBalance + sizer.High, StartBalance + sizer.Threshold, double.IsNaN(b) ? "unknown" : sizer.Cushion(b).ToString("0.00", CI),
-					units, bandOnly ? 0 : Contracts * units * Size, BandContracts * units * Size, targetHit ? ", evaluation target already reached - flat" : bandOnly ? ", band leg only until the threshold locks" : ""));
+					units, units * Size, targetHit ? ", evaluation target already reached - flat" : oneUnit ? ", 1 unit until the threshold locks" : ""));
 			}
 			if (AccountMode == E5nAccountMode.Evaluation && !targetHit)
 			{
@@ -405,7 +376,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 		{
 			if (AccountMode == E5nAccountMode.Fixed) return "Fixed";
 			if (AccountMode == E5nAccountMode.Evaluation) return string.Format(CI, "Evaluation (start {0:0}, target {1:0})", StartBalance, EvalTarget);
-			return string.Format(CI, "Funded (start {0:0}, drawdown {1:0}, lock {2:0}, cushion per unit {3:0}, max units {4}, known high {5:0}, band only until lock {6})", StartBalance, TrailingDrawdown, LockAbove, CushionPerUnit, MaxUnits, KnownHighBalance, BandOnlyUntilLock ? "on" : "off");
+			return string.Format(CI, "Funded (start {0:0}, drawdown {1:0}, lock {2:0}, cushion per unit {3:0}, max units {4}, known high {5:0}, 1 unit until lock {6})", StartBalance, TrailingDrawdown, LockAbove, CushionPerUnit, MaxUnits, KnownHighBalance, OneUnitUntilLock ? "on" : "off");
 		}
 
 		private void Trade(int cur, int want)
@@ -586,13 +557,6 @@ namespace NinjaTrader.NinjaScript.Strategies
 			return null;
 		}
 
-		private long ContractKey(DateTime date)
-		{
-			long k = 0;
-			for (int i = 0; i < rollDates.Length; i++) if (rollDates[i] <= date) k++;
-			return k;
-		}
-
 		private double Adjustment(DateTime date)
 		{
 			double s = 0;
@@ -629,41 +593,34 @@ namespace NinjaTrader.NinjaScript.Strategies
 			{
 				bool connected = Account != null && Account.Connection != null && Account.Connection.Status == ConnectionStatus.Connected;
 				string json = string.Format(CI,
-					"{{\"state\":\"{0}\",\"updated_et\":\"{1:yyyy-MM-dd HH:mm:ss}\",\"last_bar\":\"{2:yyyy-MM-dd HH:mm:ss}\",\"account\":\"{3}\",\"instrument\":\"{4}\",\"position\":\"{5}\",\"quantity\":{6},\"net_target\":{7},\"model_target\":{8},\"band_target\":{9},\"last_minute\":{10},\"last_forecast\":{11},\"last_check\":{12},\"threshold\":{13},\"model\":\"{14}\",\"sessions\":{15},\"warm\":{16},\"band_days\":{17},\"decisions_today\":{18},\"contracts\":{19},\"check15\":{20},\"band_contracts\":{21},\"band_off\":{22},\"max_daily_loss\":{23},\"halt_note\":\"{24}\",\"connected\":{25},\"live_since\":\"{26}\"}}",
+					"{{\"state\":\"{0}\",\"updated_et\":\"{1:yyyy-MM-dd HH:mm:ss}\",\"last_bar\":\"{2:yyyy-MM-dd HH:mm:ss}\",\"account\":\"{3}\",\"instrument\":\"{4}\",\"position\":\"{5}\",\"quantity\":{6},\"net_target\":{7},\"band_target\":{8},\"last_minute\":{9},\"band_days\":{10},\"warm\":{11},\"decisions_today\":{12},\"band_off\":{13},\"max_daily_loss\":{14},\"halt_note\":\"{15}\",\"connected\":{16},\"live_since\":\"{17}\"}}",
 					state, ToEt(DateTime.Now), lastBarEt, Account != null ? Account.Name : "", Instrument != null ? Instrument.FullName : "", Position.MarketPosition, Position.Quantity,
-					lastNet, legModel, legBand, lastMinute, double.IsNaN(lastForecast) ? "null" : lastForecast.ToString("R", CI), double.IsNaN(lastCheck) ? "null" : lastCheck.ToString("R", CI),
-					engine != null ? engine.Threshold.ToString("R", CI) : "null", lastModel, engine != null ? engine.Sessions : 0, engine != null && engine.Warm ? "true" : "false",
-					band != null ? band.Days : 0, decisionsToday, Contracts, Check15 ? "true" : "false", BandContracts, bandOff ? "true" : "false", MaxDailyLoss,
+					lastNet, legBand, lastMinute, band != null ? band.Days : 0, band != null && band.Days >= WarmupSessions ? "true" : "false", decisionsToday, bandOff ? "true" : "false", MaxDailyLoss,
 					(haltNote ?? "").Replace("\\", "/").Replace("\"", "'"), connected ? "true" : "false", liveSince);
 				LineWriter tw = tickW, dw = depthW;
 				json = json.Substring(0, json.Length - 1) + string.Format(CI, ",\"ticks_written\":{0},\"tick_errors\":{1},\"tick_queue\":{2},\"depth_written\":{3},\"depth_errors\":{4},\"depth_queue\":{5}}}",
 					tw != null ? System.Threading.Interlocked.Read(ref tw.Written) : 0, tw != null ? System.Threading.Interlocked.Read(ref tw.Errors) : 0, tw != null ? tw.Queue.Count : 0,
 					dw != null ? System.Threading.Interlocked.Read(ref dw.Written) : 0, dw != null ? System.Threading.Interlocked.Read(ref dw.Errors) : 0, dw != null ? dw.Queue.Count : 0);
 				bool sized = sizer != null && AccountMode != E5nAccountMode.Fixed;
-				json = json.Substring(0, json.Length - 1) + string.Format(CI, ",\"account_mode\":\"{0}\",\"units\":{1},\"balance\":{2},\"threshold_balance\":{3},\"cushion\":{4},\"target_reached\":{5},\"band_only\":{6},\"size\":{7},\"account_position\":{8},\"account_mismatch\":{9},\"band_activity\":{10},\"band_fallback_today\":{11}}}", AccountMode, units,
+				json = json.Substring(0, json.Length - 1) + string.Format(CI, ",\"account_mode\":\"{0}\",\"units\":{1},\"balance\":{2},\"threshold_balance\":{3},\"cushion\":{4},\"target_reached\":{5},\"one_unit\":{6},\"size\":{7},\"account_position\":{8},\"account_mismatch\":{9},\"band_activity\":{10},\"band_fallback_today\":{11}}}", AccountMode, units,
 					sized && !double.IsNaN(lastBalance) ? lastBalance.ToString("0.00", CI) : "null", sized ? (StartBalance + sizer.Threshold).ToString("0.00", CI) : "null",
-					sized && !double.IsNaN(lastBalance) ? sizer.Cushion(lastBalance).ToString("0.00", CI) : "null", targetHit ? "true" : "false", bandOnly ? "true" : "false", Size, lastAccountPos, acctMismatch ? "true" : "false", ActivityAfter, band != null && band.Fallback ? "true" : "false");
+					sized && !double.IsNaN(lastBalance) ? sizer.Cushion(lastBalance).ToString("0.00", CI) : "null", targetHit ? "true" : "false", oneUnit ? "true" : "false", Size, lastAccountPos, acctMismatch ? "true" : "false", ActivityAfter, band != null && band.Fallback ? "true" : "false");
 				File.WriteAllText(statusPath, json);
 			}
 			catch (Exception ex) { Print("E5nStrategy: status write failed: " + ex.Message); }
 		}
 
 		#region Properties
-		[NinjaScriptProperty] [Range(1, 50)] [Display(Name = "Contracts", Description = "Micros per leg: the model leg and the band leg each trade this many (as one net position, so at most twice this). In Funded mode also times the day's units. The per-leg settings under '3. Leg sizes (advanced)' stay at 1 except for special setups such as the evaluation's band 6.", GroupName = "1. E5n", Order = 0)] public int Size { get; set; }
-		[NinjaScriptProperty] [Range(0, 50)] [Display(Name = "Model leg x", Description = "Advanced: the forecast leg trades this many times 'Contracts' (0 = leg off; 1 = normal).", GroupName = "3. Leg sizes (advanced)", Order = 1)] public int Contracts { get; set; }
-		[NinjaScriptProperty] [Display(Name = "15-minute check", Description = "The forecast leg trades only when a second model of the next 15 minutes points the same way. On = as tested for the two-leg book.", GroupName = "1. E5n", Order = 2)] public bool Check15 { get; set; }
-		[NinjaScriptProperty] [Range(0, 50)] [Display(Name = "Band leg x", Description = "Advanced: the band-breakout leg trades this many times 'Contracts' (0 = leg off; 1 = normal; the evaluation setup uses 6).", GroupName = "3. Leg sizes (advanced)", Order = 2)] public int BandContracts { get; set; }
-		[NinjaScriptProperty] [Range(0, 10)] [Display(Name = "Activity after quiet sessions", Description = "0 = off (as tested). For a funded account that must show a trade every few sessions: once the band leg has gone this many sessions in a row without a trade, its band is the 09:30 open / prior close level itself (no added width) until a session trades; entry times, trend checks and exits are unchanged. Leave 0 on a simulation or evaluation account.", GroupName = "3. Leg sizes (advanced)", Order = 3)] public int ActivityAfter { get; set; }
+		[NinjaScriptProperty] [Range(1, 50)] [Display(Name = "Contracts", Description = "Micros the band leg trades. In Funded mode times the day's units.", GroupName = "1. E5n", Order = 0)] public int Size { get; set; }
+		[NinjaScriptProperty] [Range(0, 10)] [Display(Name = "Activity after quiet sessions", Description = "0 = off (as tested). For a funded account that must show a trade every few sessions: once the band leg has gone this many sessions in a row without a trade, its band is the 09:30 open / prior close level itself (no added width) until a session trades; entry times, trend checks and exits are unchanged. Leave 0 on a simulation or evaluation account.", GroupName = "1. E5n", Order = 3)] public int ActivityAfter { get; set; }
 		[NinjaScriptProperty] [Range(0, 250)] [Display(Name = "Warm-up sessions", Description = "Complete 09:30-16:00 ET sessions needed in the loaded history before the first trade (20 fills every look-back).", GroupName = "1. E5n", Order = 4)] public int WarmupSessions { get; set; }
 		[NinjaScriptProperty] [Range(0, 100000)] [Display(Name = "Daily loss stop ($, 0 = off)", Description = "Flat for the rest of the day once the day's realized plus open loss reaches this amount. 0 = as tested.", GroupName = "1. E5n", Order = 5)] public double MaxDailyLoss { get; set; }
-		[NinjaScriptProperty] [Display(Name = "Model file (blank = default)", Description = "Blank uses <NinjaTrader 8 documents folder>\\e5n\\e5n_models.txt.", GroupName = "1. E5n", Order = 6)] public string ModelFile { get; set; }
-		[NinjaScriptProperty] [Display(Name = "Check model file (blank = default)", Description = "Blank uses <NinjaTrader 8 documents folder>\\e5n\\e5n_models_15min.txt.", GroupName = "1. E5n", Order = 7)] public string CheckModelFile { get; set; }
 		[NinjaScriptProperty] [Display(Name = "Write decision log", Description = "Every 5-minute decision to e5n\\logs (a backtest overwrites its own file).", GroupName = "1. E5n", Order = 8)] public bool WriteDecisions { get; set; }
 		[NinjaScriptProperty] [Display(Name = "Write 1-minute bars", Description = "The one-minute bars the strategy sees, one file a day in e5n\\bars, for the nightly forward ledger (not in a backtest).", GroupName = "1. E5n", Order = 9)] public bool WriteBars { get; set; }
 		[NinjaScriptProperty] [Display(Name = "Write ticks", Description = "Every trade with the bid, the ask and their sizes at that moment, one file a day in e5n\\ticks, for order-flow research (not in a backtest).", GroupName = "1. E5n", Order = 10)] public bool WriteTicks { get; set; }
 		[NinjaScriptProperty] [Display(Name = "Write order book", Description = "Every change of the 10-level order book (side, add / update / remove, level, price, size), one file a day in e5n\\depth, for order-book research (not in a backtest).", GroupName = "1. E5n", Order = 12)] public bool WriteDepth { get; set; }
-		[NinjaScriptProperty] [Display(Name = "Undo back-adjustment", Description = "With merge policy 'Merge back adjusted' NinjaTrader shifts older contracts' prices; the forecast models were trained on prices as traded, so the shift is removed with the instrument's rollover offsets. Leave on.", GroupName = "1. E5n", Order = 11)] public bool UndoBackAdjustment { get; set; }
-		[NinjaScriptProperty] [Display(Name = "Account mode", Description = "Fixed = the contract settings as they are. Evaluation = the contract settings until the account reaches start + target, then flat for good (the pass is kept). Funded = the contract settings times units: 1 unit per 'cushion per unit' of balance above the trailing-drawdown threshold, at least 1 and at most 'max units', set once a day at 09:30 ET.", GroupName = "2. Account", Order = 1)] public E5nAccountMode AccountMode { get; set; }
+		[NinjaScriptProperty] [Display(Name = "Undo back-adjustment", Description = "With merge policy 'Merge back adjusted' NinjaTrader shifts older contracts' prices; the bar and decision logs are written with prices as traded (the shift removed with the instrument's rollover offsets). The band leg always runs on the continuous series. Leave on.", GroupName = "1. E5n", Order = 11)] public bool UndoBackAdjustment { get; set; }
+		[NinjaScriptProperty] [Display(Name = "Account mode", Description = "Fixed = 'Contracts' as it is. Evaluation = 'Contracts' until the account reaches start + target, then flat for good (the pass is kept). Funded = 'Contracts' times units: 1 unit per 'cushion per unit' of balance above the trailing-drawdown threshold, at least 1 and at most 'max units', set once a day at 09:30 ET.", GroupName = "2. Account", Order = 1)] public E5nAccountMode AccountMode { get; set; }
 		[NinjaScriptProperty] [Range(0, 10000000)] [Display(Name = "Account start balance ($)", Description = "The account's starting balance (Bulenox 50K: 50000).", GroupName = "2. Account", Order = 2)] public double StartBalance { get; set; }
 		[NinjaScriptProperty] [Range(0, 1000000)] [Display(Name = "Trailing drawdown ($)", Description = "How far the end-of-day threshold trails the highest end-of-day balance (Bulenox 50K: 2500).", GroupName = "2. Account", Order = 3)] public double TrailingDrawdown { get; set; }
 		[NinjaScriptProperty] [Range(-1000000, 1000000)] [Display(Name = "Drawdown lock above start ($)", Description = "The threshold stops trailing once it reaches start + this amount (Bulenox: 100).", GroupName = "2. Account", Order = 4)] public double LockAbove { get; set; }
@@ -671,7 +628,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 		[NinjaScriptProperty] [Range(0, 1000000)] [Display(Name = "Funded: cushion per unit ($)", Description = "Balance above the threshold needed for each unit (best at realistic fill costs: 3000; the build-4 tests used 2500). Funded mode only.", GroupName = "2. Account", Order = 6)] public double CushionPerUnit { get; set; }
 		[NinjaScriptProperty] [Range(1, 20)] [Display(Name = "Funded: max units", Description = "Most units at once (as tested: 4). Funded mode only.", GroupName = "2. Account", Order = 7)] public int MaxUnits { get; set; }
 		[NinjaScriptProperty] [Range(0, 10000000)] [Display(Name = "Highest end-of-day balance ($, 0 = tracked)", Description = "Only if the account traded before E5n ran on it: its highest end-of-day balance so far, from the statement. E5n keeps track from then on in e5n\\logs\\E5n_account_*.json.", GroupName = "2. Account", Order = 8)] public double KnownHighBalance { get; set; }
-		[NinjaScriptProperty] [Display(Name = "Funded: band leg only until the lock", Description = "Funded mode only: trade 1 band-leg micro and no model leg until the trailing-drawdown threshold locks (start + 'drawdown lock above start'), then the contract settings times units. At realistic fill costs this raised the chance of a payout from 68% to 76% in testing. Fixed and Evaluation modes ignore it.", GroupName = "2. Account", Order = 9)] public bool BandOnlyUntilLock { get; set; }
+		[NinjaScriptProperty] [Display(Name = "Funded: 1 unit until the lock", Description = "Funded mode only: trade 1 unit until the trailing-drawdown threshold locks (start + 'drawdown lock above start'), then 'Contracts' times units. Fixed and Evaluation modes ignore it.", GroupName = "2. Account", Order = 9)] public bool OneUnitUntilLock { get; set; }
 		#endregion
 	}
 }

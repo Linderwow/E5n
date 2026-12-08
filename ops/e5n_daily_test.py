@@ -4,10 +4,9 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import numpy as np, pandas as pd
 import e5n_daily as D
-import e5n_features as F
 import e5n_calendar as CAL
 import e5n_band as B
-from e5n_model import ModelSet
+import e5n_map as MAP
 
 FAIL = []
 
@@ -16,52 +15,40 @@ def check(name, ok, info=''):
     print(f"{'PASS' if ok else 'FAIL'}  {name}" + (f"  [{info}]" if not ok and info else '')); ok or FAIL.append(name)
 
 
-def fake_log(folder, dec, shift=0.0, flip=0.0):
+def fake_log(folder, px, marks, old=False, shift=0.0, bad_band=0.0, bad_orders=0.0, bad_last=0):
     os.makedirs(os.path.join(folder, 'logs'), exist_ok=True)
-    x = dec.copy(); rng = np.random.default_rng(1)
-    if flip: x.loc[rng.random(len(x)) < flip, 'base'] = 9
-    out = pd.DataFrame({'date': pd.to_datetime(x.date).dt.strftime('%Y-%m-%d'), 'time_et': '10:00', 'minute': x.minute, 'forecast': x.forecast, 'target': x.base,
-                        'model': 'wf', 'position': 0, 'close': x.close + shift, 'adjustment': 0.0, 'sessions': 30})
-    out.to_csv(os.path.join(folder, 'logs', 'E5n_decisions_MNQ_Backtest.csv'), index=False)
-
-
-def fake_log2(folder, dec, marks, bad_check=0.0, bad_band=0.0, bad_orders=0.0, bad_last=0):
-    os.makedirs(os.path.join(folder, 'logs'), exist_ok=True)
-    x = dec.copy().reset_index(drop=True); rng = np.random.default_rng(2)
+    x = px.copy().reset_index(drop=True); rng = np.random.default_rng(2)
     m = marks.assign(d=marks.time.dt.normalize(), minute=marks.time.dt.hour * 60 + marks.time.dt.minute - 570)
     x = x.merge(m[['d', 'minute', 'target']].rename(columns={'d': 'date', 'target': 'band'}), on=['date', 'minute'], how='left'); x['band'] = x.band.fillna(0).astype(int)
-    tgt = x.target.copy(); band = x.band.copy()
-    if bad_check: tgt[rng.random(len(x)) < bad_check] = 9
+    band = x.band.copy()
     if bad_band: band[rng.random(len(x)) < bad_band] = 9
     if bad_last: band[np.flatnonzero((x.date == x.date.max()).values)[:bad_last]] = 9
-    net = tgt + band; pos = net.shift(1).fillna(0).astype(int); pos[x.date != x.date.shift(1)] = 0
+    net = band.copy(); pos = net.shift(1).fillna(0).astype(int); pos[x.date != x.date.shift(1)] = 0
     if bad_orders: pos[rng.random(len(x)) < bad_orders] = 7
-    out = pd.DataFrame({'date': pd.to_datetime(x.date).dt.strftime('%Y-%m-%d'), 'time_et': '10:00', 'minute': x.minute, 'forecast': x.forecast, 'base_target': x.base,
-                        'check': x.check.fillna(0.0), 'target': tgt, 'model': 'wf', 'band': band, 'net': net, 'position': pos, 'close': x.close, 'adjustment': 0.0, 'sessions': 30})
-    out.to_csv(os.path.join(folder, 'logs', 'E5n_decisions_MNQ_Backtest.csv'), index=False)
+    cols = {'date': pd.to_datetime(x.date).dt.strftime('%Y-%m-%d'), 'time_et': '10:00', 'minute': x.minute}
+    if old: cols.update(forecast=0.0, base_target=0, check=0.0, target=0, model='wf')
+    cols.update(band=band, net=net, position=pos, close=x.close + shift, adjustment=0.0, sessions=30)
+    pd.DataFrame(cols).to_csv(os.path.join(folder, 'logs', 'E5n_decisions_MNQ_Backtest.csv'), index=False)
+
+
+def first_log(folder, px):
+    os.makedirs(os.path.join(folder, 'logs'), exist_ok=True)
+    pd.DataFrame({'date': pd.to_datetime(px.date).dt.strftime('%Y-%m-%d'), 'time_et': '10:00', 'minute': px.minute, 'forecast': 0.0, 'target': 0, 'model': 'wf', 'position': 0,
+                  'close': px.close, 'adjustment': 0.0, 'sessions': 30}).to_csv(os.path.join(folder, 'logs', 'E5n_decisions_MNQ_Backtest.csv'), index=False)
 
 
 check("T54 ledger commission: $0.61 a side before the Tradovate switch (2026-11-30), $0.94 from it; points unchanged",
-      D.usd(10.0, 2.0, dt.date(2026, 11, 27)) == round(20.0 - 4 * F.SIDE_USD, 2) and D.usd(10.0, 2.0, dt.date(2026, 11, 30)) == round(20.0 - 4 * (F.SIDE_USD + 0.33), 2)
+      D.usd(10.0, 2.0, dt.date(2026, 11, 27)) == round(20.0 - 4 * D.SIDE_USD, 2) and D.usd(10.0, 2.0, dt.date(2026, 11, 30)) == round(20.0 - 4 * (D.SIDE_USD + 0.33), 2)
       and D.usd(10.0, 2.0) == D.usd(10.0, 2.0, dt.date(2026, 11, 27)))
 check("T1 calendar: 2026-11-26 Thanksgiving and 11-27 are not full sessions, 11-25 is", not CAL.full_session(dt.date(2026, 11, 26))
       and not CAL.full_session(dt.date(2026, 11, 27)) and CAL.full_session(dt.date(2026, 11, 25)))
-check("T2 calendar: Good Friday 2026-04-03 and Christmas are closed; month-end flag on 2026-11-25 and 11-30, not 11-24",
-      not CAL.full_session(dt.date(2026, 4, 3)) and not CAL.full_session(dt.date(2026, 12, 25)) and CAL.month_end_flag(dt.date(2026, 11, 25))
-      and CAL.month_end_flag(dt.date(2026, 11, 30)) and not CAL.month_end_flag(dt.date(2026, 11, 24)))
-M = ModelSet(D.MODELS); M15 = ModelSet(D.MODELS15)
+check("T2 calendar: Good Friday 2026-04-03 and Christmas are closed", not CAL.full_session(dt.date(2026, 4, 3)) and not CAL.full_session(dt.date(2026, 12, 25)))
 a, keep = D.all_bars(); a = a[a.end >= '2026-05-01']; keep = keep[keep.end >= '2026-05-01'].reset_index(drop=True)
 _last = keep.end.max()
 if _last.hour < 16:
     a = a[a.end < _last.normalize()]; keep = keep[keep.end < _last.normalize()].reset_index(drop=True)
-bars = D.minute_bars(keep); bars = bars[bars.date >= '2026-06-01']; S = D.Sessions(bars)
-py, dec = D.python_days(S, M, M15)
-check("T3 Python decisions exist on the recent NinjaTrader bars", len(dec) > 3000 and len(py) > 60, f"{len(dec)} decisions, {len(py)} days")
-cs, err = D.csharp_days(bars)
-same = sum(1 for d in py if d in cs and cs[d]['trail'] == py[d]['trail'] and abs(cs[d]['gross_pts'] - py[d]['gross_pts']) < 0.011)
-check("T4 the C# engine reproduces every Python day on those bars", err is None and same == len(py), f"{same} of {len(py)}; {err}")
-cut = int(((dec.base != 0) & (dec.target == 0)).sum()); kept = int((dec.target != 0).sum())
-check("T5 the 15-minute check only removes signals, never adds or flips one", cut > 0 and kept > 0 and bool(((dec.target == 0) | (dec.target == dec.base)).all()), f"kept {kept}, cut {cut}")
+bars = D.minute_bars(keep); bars = bars[bars.date >= '2026-06-01']; S = D.Sessions(bars); px = D.closes(S)
+check("T3 decision minutes with their prices exist on the recent NinjaTrader bars (75 a complete session)", len(px) > 3000 and len(S.D) > 60 and int(px.groupby('date').size().max()) == 75, f"{len(px)} minutes, {len(S.D)} sessions")
 cont, offs = D.continuous(a, keep); bd, marks = D.band_days(cont); cb, err = D.csharp_band(cont)
 bsame = sum(1 for d in bd if d in cb and cb[d] == bd[d])
 check("T6 the C# band leg (one-minute feed) reproduces every Python day", err is None and len(bd) > 60 and bsame == len(bd) and set(cb) == set(bd), f"{bsame} of {len(bd)}; {err}")
@@ -71,50 +58,54 @@ check("T7 the band leg takes no trades on early-close days and is flat outside 0
 tmp = tempfile.mkdtemp(); keep_dir = D.NT_E5N
 try:
     D.NT_E5N = tmp
-    fake_log(tmp, dec); logs, st = D.strategy_logs(dec, marks); r = logs['MNQ_Backtest']
-    check("T8 a first-build Analyzer log: all decisions and prices match", r['compared'] == len(dec) and r['same'] == r['compared'] and r['prices_same'] == r['compared'], str(r))
-    fake_log(tmp, dec, shift=296.5); logs, st = D.strategy_logs(dec, marks); r = logs['MNQ_Backtest']
-    check("T9 a back-adjusted Analyzer log (prices +296.5): prices flagged", r['prices_same'] == 0 and r['same'] == r['compared'], str(r))
-    fake_log(tmp, dec, flip=0.2); logs, st = D.strategy_logs(dec, marks); r = logs['MNQ_Backtest']
-    check("T10 an Analyzer log with 20% different decisions: counted", 0.7 * r['compared'] < r['same'] < 0.9 * r['compared'], str(r))
-    fake_log2(tmp, dec, marks); logs, st = D.strategy_logs(dec, marks); r = logs['MNQ_Backtest']
-    check("T11 a correct two-leg log: model, check, band and position all match", r['same'] == r['compared'] and r['check_same'] == r['check_compared'] > 0
+    fake_log(tmp, px, marks); logs, st = D.strategy_logs(px, marks); r = logs['MNQ_Backtest']
+    check("T8 a correct log in the current layout: prices, decisions and position all match", r['compared'] == len(px) and r['prices_same'] == r['compared'] and r['format'] == 'band'
           and r['band_same'] == r['band_compared'] > 0 and r['orders_followed'] == r['orders_checked'] > 0, str(r))
-    fake_log2(tmp, dec, marks, bad_check=0.2); r = D.strategy_logs(dec, marks)[0]['MNQ_Backtest']
-    check("T12 a two-leg log with 20% wrong check results: counted", r['check_same'] < 0.9 * r['check_compared'], str(r))
-    fake_log2(tmp, dec, marks, bad_band=0.2); r = D.strategy_logs(dec, marks)[0]['MNQ_Backtest']
-    check("T13 a two-leg log with 20% wrong band targets: counted", r['band_same'] < 0.9 * r['band_compared'], str(r))
-    fake_log2(tmp, dec, marks, bad_orders=0.1); r = D.strategy_logs(dec, marks)[0]['MNQ_Backtest']
-    check("T14 a two-leg log where the position ignores the net target 10% of the time: counted", r['orders_followed'] < 0.95 * r['orders_checked'], str(r))
-    fake_log2(tmp, dec, marks); clean = D.strategy_logs(dec, marks)[0]['MNQ_Backtest'].get('band_diff_last')
-    fake_log2(tmp, dec, marks, bad_last=2); r = D.strategy_logs(dec, marks)[0]['MNQ_Backtest']; bdl = r.get('band_diff_last', [])
-    check("T53 band decisions that differ from Python on the last session are listed with time, both values and the distance to Python's band; none when all match",
+    fake_log(tmp, px, marks, shift=296.5); r = D.strategy_logs(px, marks)[0]['MNQ_Backtest']
+    check("T9 a back-adjusted Analyzer log (prices +296.5): prices flagged, decisions still match", r['prices_same'] == 0 and r['band_same'] == r['band_compared'] > 0, str(r))
+    first_log(tmp, px); r = D.strategy_logs(px, marks)[0]['MNQ_Backtest']
+    check("T10 a log from a build without these rules is named and not compared", r['compared'] == 0 and 'note' in r and 'band_same' not in r, str(r))
+    fake_log(tmp, px, marks, old=True); r = D.strategy_logs(px, marks)[0]['MNQ_Backtest']
+    check("T11 a log in the layout of build 9 or older (two legs) is still read: prices, decisions and position match", r['format'].startswith('two legs') and r['prices_same'] == r['compared'] == len(px)
+          and r['band_same'] == r['band_compared'] > 0 and r['orders_followed'] == r['orders_checked'] > 0, str(r))
+    fake_log(tmp, px, marks, bad_band=0.2); r = D.strategy_logs(px, marks)[0]['MNQ_Backtest']
+    check("T13 a log with 20% wrong decisions: counted", r['band_same'] < 0.9 * r['band_compared'], str(r))
+    fake_log(tmp, px, marks, bad_orders=0.1); r = D.strategy_logs(px, marks)[0]['MNQ_Backtest']
+    check("T14 a log where the position ignores the target 10% of the time: counted", r['orders_followed'] < 0.95 * r['orders_checked'], str(r))
+    fake_log(tmp, px, marks); clean = D.strategy_logs(px, marks)[0]['MNQ_Backtest'].get('band_diff_last')
+    fake_log(tmp, px, marks, bad_last=2); r = D.strategy_logs(px, marks)[0]['MNQ_Backtest']; bdl = r.get('band_diff_last', [])
+    check("T53 decisions that differ from Python on the last session are listed with time, both values and the distance to Python's band; none when all match",
           len(bdl) == 2 and all('live 9 / Python' in s and "pts from Python's band" in s for s in bdl) and r['band_same'] >= 0.97 * r['band_compared'] and clean == [], f"{bdl} / clean {clean}")
-    lg56 = os.path.join(tmp, 'logs'); ev56 = os.path.join(lg56, 'E5n_events_MNQ_Backtest.txt'); head56 = '|live|Sim101|contracts 1, band-leg contracts 1, band days 30, account mode '; acts = [D.tag_activity(lg56, 'MNQ_Backtest')]
+    lg56 = os.path.join(tmp, 'logs'); ev56 = os.path.join(lg56, 'E5n_events_MNQ_Backtest.txt'); head56 = '|live|Sim101|contracts 1, warm-up sessions 20, band days 30, account mode '; acts = [D.tag_activity(lg56, 'MNQ_Backtest')]
     for body in ('2026-12-01 09:00:00' + head56 + 'Fixed',
                  '2026-12-01 09:00:00' + head56 + 'Fixed, activity after 3' + chr(10) + '2026-12-02 09:30:00|sizing|Sim101|mode Funded, activity after 9' + chr(10)
-                 + '2026-12-03 09:00:00' + head56 + 'Funded (start 50000, max units 4, known high 0, band only until lock on), activity after 2' + chr(10) + '2026-12-03 16:10:00|terminated|Sim101|position Flat x0'):
+                 + '2026-12-03 09:00:00' + head56 + 'Funded (start 50000, max units 4, known high 0, 1 unit until lock on), activity after 2' + chr(10) + '2026-12-03 16:10:00|terminated|Sim101|position Flat x0'):
         open(ev56, 'w').write(body + chr(10)); acts.append(D.tag_activity(lg56, 'MNQ_Backtest'))
-    marks2 = D.band_days(cont, 2)[1]; calls = []; fake_log2(tmp, dec, marks2)
-    r2 = D.strategy_logs(dec, marks, band_for=lambda k: (calls.append(k), marks2)[1])[0]['MNQ_Backtest']; r0 = D.strategy_logs(dec, marks)[0]['MNQ_Backtest']
-    os.remove(ev56); r1 = D.strategy_logs(dec, marks, band_for=lambda k: (calls.append(k), marks2)[1])[0]['MNQ_Backtest']
-    check("T56 activity setting: read from the tag's latest 'live' line (none, no such text = 0; the newest of two wins); a tag at 2 is compared with the Python band leg at 2, a tag at 0 as before",
+    marks2 = D.band_days(cont, 2)[1]; calls = []; fake_log(tmp, px, marks2)
+    r2 = D.strategy_logs(px, marks, band_for=lambda k: (calls.append(k), marks2)[1])[0]['MNQ_Backtest']; r0 = D.strategy_logs(px, marks)[0]['MNQ_Backtest']
+    os.remove(ev56); r1 = D.strategy_logs(px, marks, band_for=lambda k: (calls.append(k), marks2)[1])[0]['MNQ_Backtest']
+    check("T56 activity setting: read from the tag's latest 'live' line (none, no such text = 0; the newest of two wins); a tag at 2 is compared with the Python rules at 2, a tag at 0 as before",
           acts == [0, 0, 2] and calls == [2] and r2['band_same'] == r2['band_compared'] > 0 and r2.get('band_activity') == 2 and r0['band_same'] < r0['band_compared']
           and r1['band_same'] == r0['band_same'] and 'band_activity' not in r1 and 'band_activity' not in r0, f"{acts} {calls} {r2} {r0} {r1}")
+    Lm = pd.DataFrame({'date': [str(d.date()) for d in S.D.date.iloc[-25:]], 'band_pts': 1.0, 'band_trips': 1.0, 'band_usd': [30.0, -10.0] * 12 + [30.0], 'csharp_same': True, 'recorded': 'x'})
+    mp = os.path.join(tmp, 'map.html'); okm = MAP.write(mp, bars, marks, Lm); doc = open(mp, encoding='utf-8').read() if okm else ''
+    check("T57 trade map: one panel a ledger session (21 shown), written from the ledger's own columns", okm and doc.count('<section class="day">') == 21 and 'winning sessions' in doc, str(okm))
 finally:
     D.NT_E5N = keep_dir; shutil.rmtree(tmp, ignore_errors=True)
+check("T58 forward ledger on this PC has the layout the nightly job appends to", not os.path.exists(D.LEDGER) or list(pd.read_csv(D.LEDGER).columns) == D.COLS)
 import json as _json
 import e5n_health as HL
 day = dt.date(2026, 11, 13); fb = pd.DataFrame({'date': pd.Timestamp(day), 'pos': np.arange(390)})
 now = dt.datetime(2026, 11, 13, 18, 45)
 
 
-def live_env(rows=None, status=None, extra='', bars_own=None, bars_rec=None):
+def live_env(rows=None, status=None, extra='', bars_own=None, bars_rec=None, old=False):
     t = tempfile.mkdtemp(); lg = os.path.join(t, 'logs'); own = os.path.join(t, 'bars'); rec = os.path.join(t, 'rec'); [os.makedirs(x) for x in (lg, os.path.join(own, 'MNQ_12-26'), os.path.join(rec, 'MNQ_12-26'))]
-    head = "date,time_et,minute,forecast,base_target,check,target,model,band,net,position,close,adjustment,sessions"
+    head = "date,time_et,minute,forecast,base_target,check,target,model,band,net,position,close,adjustment,sessions" if old else "date,time_et,minute,band,net,position,close,adjustment,sessions"
+    tail = "0.0,0,0.0,0,final,0,0,0,28000,0,40" if old else "0,0,0,28000,0,40"
     rows = HL.DECISIONS if rows is None else rows
     with open(os.path.join(lg, 'E5n_decisions_MNQ_Sim101.csv'), 'w') as fh:
-        fh.write(head + "\n" + "".join(f"{day},{(570 + m) // 60:02d}:{(570 + m) % 60:02d},{m},0.0,0,0.0,0,final,0,0,0,28000,0,40\n" for m in rows) + extra)
+        fh.write(head + "\n" + "".join(f"{day},{(570 + m) // 60:02d}:{(570 + m) % 60:02d},{m},{tail}\n" for m in rows) + extra)
     st = dict(state='running', updated_et=f"{now:%Y-%m-%d %H:%M:%S}", position='Flat', quantity=0, instrument='MNQ 12-26', connected=True, band_off=False, live_since='2026-11-12 10:00:00')
     st.update(status or {})
     with open(os.path.join(lg, 'E5n_status_MNQ_Sim101.json'), 'w') as fh: _json.dump(st, fh)
@@ -132,6 +123,12 @@ def run(**kw):
 
 
 h = run(); check("T15 a complete live day: no problems, 75/75 decisions", not h['problems'] and h['info']['MNQ_Sim101']['decisions_last_session'] == 75, str(h['problems']))
+t_, lg_, own_, rec_ = live_env(old=True)
+try: ho = HL.check(now, fb, lg_, own_, rec_, free_gb={'C:' + chr(92): 500, 'D:' + chr(92): 500})
+finally: shutil.rmtree(t_, ignore_errors=True)
+check("T15b a complete live day written by build 9 or older (two-leg layout) passes the same way", not ho['problems'] and ho['info']['MNQ_Sim101']['decisions_last_session'] == 75, str(ho['problems']))
+h1 = run(status=dict(contracts=1, check15=True, band_contracts=1)); h0 = run(status=dict(contracts=0, check15=True, band_contracts=1))
+check("T59 an instance still on an older build: the removed model leg trading there is a problem; switched off there (0) is not", any('Model leg x' in x for x in h1['problems']) and not any('Model leg' in x or 'settings differ' in x for x in h0['problems'] + h0['warnings']), str(h1['problems']) + str(h0['problems']) + str(h0['warnings']))
 h = run(rows=[m for m in HL.DECISIONS if not 60 <= m <= 90])
 check("T16 decisions missing 10:30-11:00 are found with their times", any('7 of 75 decisions missing' in x and '10:30-11:00' in x for x in h['problems']), str(h['problems']))
 h = run(rows=[]); check("T17 a session with no decisions at all is reported", any('no decisions at all' in x for x in h['problems']), str(h['problems']))
@@ -163,7 +160,7 @@ for name_, rows_, ev_, want_ in (
     finally: shutil.rmtree(t_, ignore_errors=True)
     check(name_, want_(hx), str(hx['problems']) + str(hx['warnings']))
 h = run(status=dict(state='refused', halt_note='not started: test')); check("T19 a refused start is reported with its reason", any('refused' in x and 'test' in x for x in h['problems']), str(h['problems']))
-h = run(extra="garbage line\n2026-11-13,09:45,15,0.0,0,0.0,0,final,0,0,0,28000,0,40\n")
+h = run(extra="garbage line\n2026-11-13,09:45,15,0,0,0,28000,0,40\n")
 check("T20 broken lines and duplicate decisions are reported", any('broken line' in x for x in h['problems']) and any('duplicate' in x for x in h['problems']), str(h['problems']))
 tt = [f"{day} {(570 + i) // 60:02d}:{(570 + i) % 60:02d}" for i in range(1, 391)]
 a_ = pd.DataFrame({'time_et': tt, 'open': 1.0, 'high': 1.0, 'low': 1.0, 'close': 28000.0, 'volume': 5}); b_ = a_.copy(); b_.loc[::10, 'close'] = 28001.0
@@ -181,27 +178,6 @@ try:
 finally: shutil.rmtree(t_, ignore_errors=True)
 check("T24 a roll within 7 days is a warning, a passed roll and a nearly full disk are problems",
       any('rolls on Mon 2026-12-14' in x for x in hw['warnings']) and any('has rolled' in x for x in hp['problems']) and any('disk D: only 10 GB' in x for x in hw['problems']), f"{hw} {hp}")
-import e5n_stocks as STK
-Tq = F.features(S); Tq['mend'] = np.array([CAL.month_end_flag(d.date()) for d in S.D.date], float)[Tq.k.values]
-Tq = Tq[(Tq.k >= D.WARMUP) & S.present[Tq.k.values, Tq.dec.values - 1]].reset_index(drop=True)
-X0 = Tq[F.FEATS].values; q5, _ = M.predict(Tq.date.values, X0); q15, _ = M15.predict(Tq.date.values, X0); lg = STK.leg_days(Tq, q5, q15, M.threshold)
-same = sum(1 for d in py if d in lg and abs(lg[d][0] - py[d]['chk_pts']) < 0.011 and lg[d][1] == py[d]['chk_trips'])
-check("T25 the shadow's model-leg scorer reproduces the nightly ledger's model leg on every recent day", same == len(py) and len(py) > 60, f"{same} of {len(py)}")
-tdir = tempfile.mkdtemp()
-try:
-    day0, day1 = pd.Timestamp('2026-11-12'), pd.Timestamp('2026-11-13')
-    for sym, drift, vol in (('AAA', 1.0, 100.0), ('BBB', -1.0, 300.0)):
-        rows = []
-        for dday, base in ((day0, 100.0), (day1, 100.0)):
-            for i in range(78):
-                c = base + drift * i * 0.1; rows.append((dday + pd.Timedelta(minutes=570 + 5 * i), c - drift * 0.05, c + 0.1, c - 0.1, c, vol))
-        pd.DataFrame(rows, columns=['time', 'open', 'high', 'low', 'close', 'volume']).to_parquet(os.path.join(tdir, f'{sym}_2026.parquet'), index=False)
-    Tt = pd.DataFrame({'date': [day1], 'dec': [60], 'r5': [0.0], 'r15': [0.0], 'ropen': [0.0]})
-    ag = STK.aggregates(Tt, tdir, syms=['AAA', 'BBB'], min_n=2).iloc[0]
-    ra = np.log((100 + 0.1 * 11) / (100 + 0.1 * 10)); rb = np.log((100 - 0.1 * 11) / (100 - 0.1 * 10))
-    check("T26 stock columns on a two-stock example: half the stocks up, basket weighted by the previous day's dollar volume, share of volume rising",
-          abs(ag.up5 - 0.5) < 1e-12 and abs(ag.bk_r5 - (ra * 1 + rb * 3) / 4 * 1.0) < 2e-4 and 0.2 < ag.upv5 < 0.3, str(ag.to_dict()))
-finally: shutil.rmtree(tdir, ignore_errors=True)
 t_, lg_, own_, rec_ = live_env()
 tk = os.path.join(t_, 'ticks', 'MNQ_12-26'); os.makedirs(tk)
 try:
@@ -217,17 +193,9 @@ try:
     check("T28 a short E5n tick file is reported, and the recorder's absence is then reported too", any('tick writing stopped' in x for x in hs['warnings']) and any('recorder' in x for x in hs['warnings']), str(hs['warnings']))
 finally: shutil.rmtree(t_, ignore_errors=True)
 import e5n_checkpoints as CK
-Lk = pd.DataFrame({'book_usd': [-100.0] * 60, 'model_usd': [-30.0] * 60})
-r1 = CK.ledger(Lk); r2 = CK.ledger(pd.DataFrame({'book_usd': [40.0] * 60, 'model_usd': [10.0] * 60}))
-check("T29 checkpoints: a book of -$6,000 after 60 sessions is STOP AND REVIEW at the 60-session checkpoint; +$2,400 is on track",
-      r1['status'] == 'STOP AND REVIEW' and r1['checkpoint'].startswith('60-session') and r2['status'] == 'on track' and r1['book_p5'] == -1391, str((r1, r2)))
-s1 = CK.shadow(dict(sessions=130, sip_lead=-1200.0, sip_lead_t=-1.0, iex_lead=-900.0)); s2 = CK.shadow(dict(sessions=252, sip_lead=3000.0, sip_lead_t=2.3, iex_lead=2500.0))
-s3 = CK.shadow(dict(sessions=252, sip_lead=3000.0, sip_lead_t=2.3, iex_lead=1000.0))
-check("T30 stock shadow rules: stop at 126 below -$1,000; at 252 free-feed candidate only if IEX keeps 75% of the lead",
-      s1['status'].startswith('STOPPED') and s2['status'].startswith('LIVE CANDIDATE (free') and s3['status'].startswith('LIVE CANDIDATE only with the paid'), str((s1, s2, s3)))
-import e5n_flow as FL
-px = np.array([100.0, 100.25, 100.25, 100.0, 100.0]); bid = np.array([100.0, 100.0, 100.0, 100.0, np.nan]); ask = np.array([100.25, 100.25, 100.5, 100.25, np.nan])
-check("T31 trade classification: at the ask = buy, at the bid = sell, in between / no quote = tick rule", list(FL.classify(px, bid, ask)) == [-1.0, 1.0, 1.0, -1.0, -1.0], str(FL.classify(px, bid, ask)))
+r1 = CK.ledger(pd.DataFrame({'band_usd': [-100.0] * 60})); r2 = CK.ledger(pd.DataFrame({'band_usd': [40.0] * 60}))
+check("T29 checkpoints: -$6,000 after 60 sessions is STOP AND REVIEW at the 60-session checkpoint; +$2,400 is on track",
+      r1['status'] == 'STOP AND REVIEW' and r1['checkpoint'].startswith('60-session') and r2['status'] == 'on track' and r1['p5'] == -1226 and any(f.startswith('BAND LEG BELOW') for f in r1['flags']), str((r1, r2)))
 import e5n_target as TGT
 tm = pd.date_range('2026-11-16 09:31', '2026-11-16 16:00', freq='min'); op = np.full(len(tm), 100.0)
 op[31:60] = 100.0 - np.arange(29) * 1.0; op[60:] = 95.0
@@ -255,12 +223,12 @@ try:
 finally: shutil.rmtree(d_, ignore_errors=True)
 import e5n_checkpoints as CK2
 g4 = 1008 / 252
-ok36 = (CK2.line(1008, CK2.BOOK_MED) == CK2.BOOK_MED[-1] * g4 and abs(CK2.line(1008, CK2.BOOK_P5, CK2.BOOK_MED) - (CK2.BOOK_MED[-1] * g4 - (CK2.BOOK_MED[-1] - CK2.BOOK_P5[-1]) * 2)) < 1e-9
-        and abs(CK2.line(1008, CK2.MODEL_NOEDGE_P95, zero_mean=True) - CK2.MODEL_NOEDGE_P95[-1] * 2) < 1e-9 and CK2.line(252, CK2.BOOK_P5, CK2.BOOK_MED) == CK2.BOOK_P5[-1])
-check('T36 checkpoint lines after 252 sessions: medians grow with sessions, 5% / no-edge lines with the square root', ok36)
+ok36 = (CK2.line(1008, CK2.MED) == CK2.MED[-1] * g4 and abs(CK2.line(1008, CK2.P5, CK2.MED) - (CK2.MED[-1] * g4 - (CK2.MED[-1] - CK2.P5[-1]) * 2)) < 1e-9
+        and CK2.line(252, CK2.P5, CK2.MED) == CK2.P5[-1] and CK2.line(21, CK2.P5, CK2.MED) == CK2.P5[0])
+check('T36 checkpoint lines after 252 sessions: the median grows with sessions, the 5% line with the square root', ok36)
 n1, s1_ = CK2.dry_spell([10, 20, -5, -5]); n2, s2_ = CK2.dry_spell([50] + [-1] * 40); n3, s3_ = CK2.dry_spell([100] + [-0.1] * 260); n4, _ = CK2.dry_spell([5, 5])
 import json as _j
-check('T39 checkpoint result is plain JSON (no numpy values)', isinstance(n1, int) and bool(_j.dumps(CK2.ledger(pd.DataFrame({'book_usd': [10.0, -5.0], 'model_usd': [1.0, 2.0]})))))
+check('T39 checkpoint result is plain JSON (no numpy values)', isinstance(n1, int) and bool(_j.dumps(CK2.ledger(pd.DataFrame({'band_usd': [10.0, -5.0]})))))
 check('T38 dry-spell gauge: sessions since the last high, graded normal / long / longer than ever', n1 == 2 and 'normal' in s1_ and n2 == 40 and 'long but seen' in s2_ and n3 == 260 and 'LONGER' in s3_ and n4 == 0,
       str((n1, s1_, n2, n3, n4)))
 mt9 = marks_t.assign(atr=1.0); b9 = TGT.bracket(cont_t, mt9).iloc[0]
@@ -354,15 +322,8 @@ t_, lg_, own_, rec_ = live_env(bars_own=pd.DataFrame({'time_et': [f"{pd.Timestam
 try: h11 = HL.check(now, fb, lg_, own_, rec_, free_gb={'C:' + chr(92): 500, 'D:' + chr(92): 500})
 finally: shutil.rmtree(t_, ignore_errors=True)
 check('T51 a regular session with 3 bar minutes missing is a problem naming them (11:11-11:13)', any('387 of 390' in x and '11:11-11:13' in x for x in h11['problems']), str(h11['problems']))
-Lo = pd.DataFrame({'book_usd': [4.0] * 25, 'model_usd': [-61.0] * 25, 'band_usd': [65.0] * 25})
-ro_on = CK.ledger(Lo); ro_off = CK.ledger(Lo, model_off=True); ro_back = CK.ledger(pd.DataFrame({'book_usd': [4.0] * 25, 'model_usd': [40.0] * 25, 'band_usd': [-36.0] * 25}), model_off=True)
-bk = pd.DataFrame({'book_usd': [-80.0] * 34, 'model_usd': [-104.0] * 34, 'band_usd': [24.0] * 34}); r_bk = CK.ledger(bk, model_off=True)
-bb = pd.DataFrame({'book_usd': [-60.0] * 34, 'model_usd': [0.0] * 34, 'band_usd': [-60.0] * 34}); r_bb = CK.ledger(bb, model_off=True)
-check('T55 model leg off: the stop line, status and dry spell follow the band leg alone (a book sunk by the shadow is no stop; a band leg below its own 5% line is)',
-      r_bk['status'] != 'STOP AND REVIEW' and r_bk['traded'] == 'band leg' and r_bk['book_usd'] == 816.0 and r_bk['book_with_model_shadow'] == -2720.0
-      and r_bb['status'] == 'STOP AND REVIEW' and any('band leg' in f for f in r_bb['flags']), str((r_bk, r_bb)))
-check('T52 model leg below its 5% line: STOP AND REVIEW while it trades; once switched off it is a shadow note, not a stop, and a shadow back at its median says so',
-      ro_on['status'] == 'STOP AND REVIEW' and ro_off['status'] != 'STOP AND REVIEW' and 'OFF' in ro_off.get('model_note', '')
-      and not any(f.startswith('MODEL LEG BELOW') for f in ro_off['flags']) and any('candidate to switch it on' in f for f in ro_back['flags']), str((ro_on, ro_off, ro_back)))
+r_up = CK.ledger(pd.DataFrame({'band_usd': [24.0] * 34})); r_dn = CK.ledger(pd.DataFrame({'band_usd': [-60.0] * 34}))
+check('T55 the stop line, status and dry spell follow the ledger alone (+$816 after 34 sessions is no stop; -$2,040 is below the 5% line)',
+      r_up['status'] != 'STOP AND REVIEW' and r_up['usd'] == 816.0 and r_dn['status'] == 'STOP AND REVIEW' and r_dn['dry_sessions'] == 34, str((r_up, r_dn)))
 print('ALL PASS' if not FAIL else 'FAILED: ' + ', '.join(FAIL))
 sys.exit(1 if FAIL else 0)

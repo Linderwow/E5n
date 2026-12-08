@@ -82,13 +82,13 @@ def main():
     cs = csharp(rows, 'Fixed', 4)
     rec('fixed mode: always 1 unit, never stands down', all(r[0] == '1' and r[3] == '0' for r in cs))
     import e5n_health as H
-    live = ['2026-11-16 09:00:00', 'live', 'ACC', 'model-leg contracts 1, 15-minute check on, band-leg contracts 1, account mode Funded (start 50000, drawdown 2500, lock 100, cushion per unit 2500, max units 4, known high 0)']
-    good = [live, ['2026-11-16 09:30:05', 'sizing', 'ACC', 'mode Funded, balance 55200.00, highest close 55400.00, threshold 50100.00, cushion 5100.00, units 2 (model 2, band 2)'],
-            ['2026-11-17 09:30:05', 'sizing', 'ACC', 'mode Funded, balance 58300.00, highest close 58300.00, threshold 50100.00, cushion 8200.00, units 3 (model 3, band 3)']]
+    live = ['2026-11-16 09:00:00', 'live', 'ACC', 'contracts 1, warm-up sessions 20, account mode Funded (start 50000, drawdown 2500, lock 100, cushion per unit 2500, max units 4, known high 0)']
+    good = [live, ['2026-11-16 09:30:05', 'sizing', 'ACC', 'mode Funded, balance 55200.00, highest close 55400.00, threshold 50100.00, cushion 5100.00, units 2 (2 micros)'],
+            ['2026-11-17 09:30:05', 'sizing', 'ACC', 'mode Funded, balance 58300.00, highest close 58300.00, threshold 50100.00, cushion 8200.00, units 3 (3 micros)']]
     st = dict(state='running', account_mode='Funded', units=3, balance=58300.0, threshold_balance=50100.0, cushion=8200.0, target_reached=False)
     P, W, acc = H.account_checks('ACC', st, good)
     rec('nightly: consistent funded sizing passes, a size change is reported', not P and any('changed from 2 to 3' in w for w in W) and acc['units'] == 3, '; '.join(P + W)[:160])
-    bad = good[:2] + [['2026-11-17 09:30:05', 'sizing', 'ACC', 'mode Funded, balance 58300.00, highest close 58300.00, threshold 50100.00, cushion 8200.00, units 4 (model 4, band 4)']]
+    bad = good[:2] + [['2026-11-17 09:30:05', 'sizing', 'ACC', 'mode Funded, balance 58300.00, highest close 58300.00, threshold 50100.00, cushion 8200.00, units 4 (4 micros)']]
     P, W, _ = H.account_checks('ACC', st, bad)
     rec('nightly: a size that breaks the rule is a problem', any('does not follow the rule' in p for p in P), '; '.join(P)[:160])
     P, W, _ = H.account_checks('ACC', dict(st, account_mode='Evaluation', target_reached=True), [])
@@ -97,18 +97,22 @@ def main():
     rec('nightly: an unreadable account balance is a problem', any('not readable' in p for p in P))
     P, W, acc = H.account_checks('ACC', dict(state='running', account_mode='Fixed'), [])
     rec('nightly: fixed mode adds nothing', not P and not W and acc is None)
-    live_b = [live[0], 'live', 'ACC', live[3][:-1] + ', band only until lock on)']
-    pre = [live_b, ['2026-11-16 09:30:05', 'sizing', 'ACC', 'mode Funded, balance 51500.00, highest close 51500.00, threshold 49000.00, cushion 2500.00, units 1 (model 0, band 1), band leg only until the threshold locks']]
-    P, W, _ = H.account_checks('ACC', dict(st, units=1, balance=51500.0, threshold_balance=49000.0, cushion=2500.0, band_only=True), pre)
-    wrong = [live_b, ['2026-11-16 09:30:05', 'sizing', 'ACC', 'mode Funded, balance 51500.00, highest close 51500.00, threshold 49000.00, cushion 2500.00, units 1 (model 1, band 1)']]
+    live_b = [live[0], 'live', 'ACC', live[3][:-1] + ', 1 unit until lock on)']
+    pre = [live_b, ['2026-11-16 09:30:05', 'sizing', 'ACC', 'mode Funded, balance 51500.00, highest close 51500.00, threshold 49000.00, cushion 2500.00, units 1 (1 micros), 1 unit until the threshold locks']]
+    P, W, _ = H.account_checks('ACC', dict(st, units=1, balance=51500.0, threshold_balance=49000.0, cushion=2500.0, one_unit=True), pre)
+    wrong = [live_b, ['2026-11-16 09:30:05', 'sizing', 'ACC', 'mode Funded, balance 53500.00, highest close 51500.00, threshold 49000.00, cushion 4500.00, units 2 (2 micros)']]
     P2, _, _ = H.account_checks('ACC', st, wrong)
     post = [live_b] + good[1:]
     P3, _, _ = H.account_checks('ACC', st, post)
+    older = [[live[0], 'live', 'ACC', 'model-leg contracts 1, 15-minute check on, band-leg contracts 1, account mode Funded (start 50000, drawdown 2500, lock 100, cushion per unit 2500, max units 4, known high 0, band only until lock on)'],
+             ['2026-11-16 09:30:05', 'sizing', 'ACC', 'mode Funded, balance 51500.00, highest close 51500.00, threshold 49000.00, cushion 2500.00, units 1 (model 0, band 1), band leg only until the threshold locks'],
+             ['2026-11-17 09:30:05', 'sizing', 'ACC', 'mode Funded, balance 58300.00, highest close 58300.00, threshold 50100.00, cushion 8200.00, units 3 (model 3, band 3)']]
+    P4, W4, _ = H.account_checks('ACC', dict(st, band_only=True), older)
     sb = A.Sizer('Funded', START, 2500, 100, 3000, 2500, 4, 1500.0); sl = A.Sizer('Funded', START, 2500, 100, 3000, 2500, 4, 9000.0)
-    rec('band only until the lock: 1 band micro and no model leg before the threshold locks, normal units after; the nightly accepts it and flags a model leg traded too early',
-        not P and any('band leg only' in w for w in W) and any('does not follow the rule' in p for p in P2) and not P3
+    rec('1 unit until the lock: 1 unit before the threshold locks, normal units after; the nightly accepts it, flags 2 units taken too early, and still reads the lines of build 9 or older',
+        not P and any('1 unit until the threshold locks' in w for w in W) and any('does not follow the rule' in p for p in P2) and not P3 and not P4 and any('1 unit until' in w for w in W4)
         and sb.funded_size(START + 1500, True) == (1, True) and sl.funded_size(START + 9000, True) == (3, False) and sb.funded_size(START + 1500, False) == (1, False),
-        '; '.join(P + P2 + P3)[:200])
+        '; '.join(P + P2 + P3 + P4)[:200])
     import tempfile, pandas as pd
     tmp = tempfile.mkdtemp(prefix='e5n_fc_', dir=DATA); os.makedirs(os.path.join(tmp, 'MNQ_12-26'))
     with open(os.path.join(tmp, 'MNQ_12-26', '2026-11-16.csv'), 'w') as fh:

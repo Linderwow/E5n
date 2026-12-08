@@ -100,7 +100,6 @@ def fill_costs(fx, own_dir):
 
 
 def account_checks(tag, st, ev):
-    import re
     import e5n_account as A
     P, W = [], []; mode = st.get('account_mode') or 'Fixed'
     if mode == 'Fixed': return P, W, None
@@ -114,14 +113,14 @@ def account_checks(tag, st, ev):
         W.append(f"{tag}: evaluation target reached - E5n is flat for good on this account; once Bulenox confirms the pass, run E5n on the funded account (Account mode Funded)")
     if mode == 'Funded' and cfg:
         start, dd, lock, per = (float(cfg.group(i)) for i in range(1, 5)); mx = int(cfg.group(5))
-        bol = re.search(r'band only until lock (on|off)', live[-1][3]); bol = bool(bol) and bol.group(1) == 'on'
+        one = re.search(r'(?:1 unit|band only) until lock (on|off)', live[-1][3]); one = bool(one) and one.group(1) == 'on'
         bad = []
         for e in [e for e in ev if e[1] == 'sizing'][-30:]:
-            q = re.search(r'balance (\S+), highest close (\S+), threshold (\S+), cushion (\S+), units (\d+) \(model (\d+)', e[3])
+            q = re.search(r'balance (\S+), highest close (\S+), threshold (\S+), cushion (\S+), units (\d+) \(', e[3])
             if not q or q.group(1) == 'unknown': continue
-            s = A.Sizer('Funded', start, dd, lock, 0, per, mx, float(q.group(2)) - start); u, only = s.funded_size(float(q.group(1)), bol)
-            if abs(start + s.threshold - float(q.group(3))) > 0.011 or u != int(q.group(5)) or (only and int(q.group(6)) != 0): bad.append(e[0][:10])
-        if st.get('band_only'): W.append(f"{tag}: funded account on the band leg only until the threshold locks at start + {lock:,.0f} (by design)")
+            s = A.Sizer('Funded', start, dd, lock, 0, per, mx, float(q.group(2)) - start); u, _ = s.funded_size(float(q.group(1)), one)
+            if abs(start + s.threshold - float(q.group(3))) > 0.011 or u != int(q.group(5)): bad.append(e[0][:10])
+        if st.get('one_unit') or st.get('band_only'): W.append(f"{tag}: funded account at 1 unit until the threshold locks at start + {lock:,.0f} (by design)")
         if bad: P.append(f"{tag}: funded sizing does not follow the rule on {', '.join(bad[-5:])} - check the 'Account' settings")
         sz = [e for e in ev if e[1] == 'sizing']
         if len(sz) >= 2:
@@ -136,7 +135,7 @@ def activity_checks(tag, st, fx, days, since=None, limit=5):
     if mode != 'Funded':
         if act: W.append(f"{tag}: 'Activity after quiet sessions' is {act} on an evaluation account - it belongs on a funded account only (0 = as tested)")
         return P, W, None
-    if not act: W.append(f"{tag}: funded account with 'Activity after quiet sessions' at 0 - the band leg can go {limit} or more sessions without a trade; set it to 2 on a funded account")
+    if not act: W.append(f"{tag}: funded account with 'Activity after quiet sessions' at 0 - E5n can go {limit} or more sessions without a trade; set it to 2 on a funded account")
     traded = sorted(set(fx.time_et.astype(str).str.slice(0, 10))) if fx is not None and len(fx) else []
     ref = traded[-1] if traded else since
     if ref is None: return P, W, None
@@ -401,7 +400,8 @@ def check(now, bars, logs_dir, own_dir, rec_dir, disks=('C:\\', 'D:\\'), free_gb
             if st.get('state') in ('running', 'halted') and heartbeat_due(now) and age > 10:
                 P.append(f"{tag}: no update for {age:.0f} minutes while the market is open - NinjaTrader closed, the strategy disabled or the data feed down")
             if st.get('connected') is False and st.get('state') in ('running', 'halted'): P.append(f"{tag}: account connection was down at the last update ({upd:%H:%M})")
-            if st.get('band_off'): P.append(f"{tag}: band leg switched itself off - the chart has no overnight session (use the instrument's default trading hours)")
+            if st.get('band_off'): P.append(f"{tag}: E5n switched itself off - the chart has no overnight session (use the instrument's default trading hours)")
+            if st.get('contracts'): P.append(f"{tag}: this instance still runs an older build with 'Model leg x' at {st.get('contracts')} - the removed model leg is trading; set it to 0 or install the current build")
             P_, W_, acc = account_checks(tag, st, ev); P += P_; W += W_
             if acc: r['account'] = acc
             m = now.hour * 60 + now.minute
@@ -519,8 +519,8 @@ def check(now, bars, logs_dir, own_dir, rec_dir, disks=('C:\\', 'D:\\'), free_gb
         if st_.get('tick_errors'): W.append(f"{tag}: the tick writer reported {st_['tick_errors']} write error(s)")
         if (st_.get('tick_queue') or 0) > 200000: W.append(f"{tag}: {st_['tick_queue']:,} ticks waiting to be written - the disk is not keeping up")
         if st_.get('account_mode', 'Fixed') == 'Fixed':
-            drift = [f"{k} {st_.get(k)} (tested {v})" for k, v in (('size', 1), ('contracts', 1), ('check15', True), ('band_contracts', 1), ('max_daily_loss', 0), ('band_activity', 0)) if k in st_ and st_.get(k) != v and not (k == 'contracts' and st_.get(k) == 0)]
-            if drift: W.append(f"{tag}: settings differ from the tested book the forward ledger assumes - " + ', '.join(drift))
+            drift = [f"{k} {st_.get(k)} (tested {v})" for k, v in (('size', 1), ('band_contracts', 1), ('max_daily_loss', 0), ('band_activity', 0)) if k in st_ and st_.get(k) != v]
+            if drift: W.append(f"{tag}: settings differ from the tested rules the forward ledger assumes - " + ', '.join(drift))
         if 'depth_written' in st_:
             I[tag].update(depth_written=st_.get('depth_written'), depth_errors=st_.get('depth_errors'))
             if st_.get('depth_errors'): W.append(f"{tag}: the order-book writer reported {st_['depth_errors']} write error(s)")

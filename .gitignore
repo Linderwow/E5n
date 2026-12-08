@@ -14,17 +14,12 @@
 !/nt8/bin/Custom/Strategies/
 /nt8/bin/Custom/Strategies/*
 !/nt8/bin/Custom/Strategies/E5nStrategy.cs
-!/nt8/e5n/
-/nt8/e5n/*
-!/nt8/e5n/e5n_models.txt
-!/nt8/e5n/e5n_models_15min.txt
 !/ops/
 /ops/*
 !/ops/*.py
 !/ops/research/
 /ops/research/*
 !/ops/research/*.py
-/ops/e5n_refit_test.py
 /ops/e5n_verify.py
 /ops/research/e5a_runner.py
 /ops/research/xm_models.py

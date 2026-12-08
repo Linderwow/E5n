@@ -9,11 +9,11 @@ HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import numpy as np, pandas as pd
 import e5n_paths as PATHS
 import e5n_band as B
-import e5n_train as TR
 
 FILES = {'NQ': os.path.join(PATHS.BARS, 'nq_2010-2019_5m.csv'),
          'MNQ': os.path.join(PATHS.BARS, 'nt_analyzer_bars_to_2026-10-14.csv')}
 EXE = os.path.join(HERE, 'parity_test', 'E5nParity.exe'); TMP = os.path.join(HERE, 'parity'); ACTIVITY = 2
+RESEARCH = os.path.join(os.path.expanduser('~'), 'Documents', 'NinjaTrader 8', 'agent_exports', 'review', 'research')
 
 
 def load(nm):
@@ -21,7 +21,7 @@ def load(nm):
 
 
 def research():
-    sys.path.insert(0, TR.RESEARCH)
+    sys.path.insert(0, RESEARCH)
     import nav_lab as N, livestack as LS, weekend as WK
     ok = True
     for nm in ('NQ', 'MNQ'):
