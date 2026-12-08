@@ -36,7 +36,7 @@ def days(df5, K=0, lev=None, off=None):
     g = (lev or {}).get
     k_stop, stop_done, usd_stop, ch, ng, be, tstop, tgt = g('stop'), g('stop_done', False), g('usd_stop'), g('ch', B.CH), g('gate', B.GATE), g('be'), g('tstop'), g('target')
     max_e, after_loss, no_flip, day_stop, day_lock = g('max_entries'), g('after_loss', False), g('no_flip', False), g('day_stop'), g('day_lock')
-    first, last, flat_at, side, width, quiet = g('first', 0), g('last', 10 ** 6), g('flat_at'), g('side', 0), g('width', 1.0), g('quiet')
+    first, last, flat_at, side, width, quiet = g('first', 0), g('last', 10 ** 6), g('flat_at'), g('side', 0), g('width', 1.0), g('quiet'); block = g('block')
     watch = day_stop is not None or day_lock is not None or flat_at is not None
     df = df5.sort_values('time').reset_index(drop=True); t = pd.DatetimeIndex(df.time); n = len(df)
     etmin = (t.hour * 60 + t.minute).values.astype(int)
@@ -113,7 +113,8 @@ def days(df5, K=0, lev=None, off=None):
                 if new != 0 and new != d and q[ii[i]] != new: new = 0
                 if new != 0 and new != d:
                     if (done or calm or M[i] < first or M[i] > last or (side != 0 and new != side) or (max_e is not None and n_ent >= max_e) or (after_loss and st['lost'])
-                            or (no_flip and ((new == 1 and seen_s) or (new == -1 and seen_l)))): new = 0
+                            or (no_flip and ((new == 1 and seen_s) or (new == -1 and seen_l)))
+                            or (block is not None and (date, int(M[i]), new) in block)): new = 0
                 if new != d:
                     fill(float(new), nxt)
                     if new != 0:
