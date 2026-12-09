@@ -184,8 +184,15 @@ namespace NinjaTrader.NinjaScript.Strategies
 				if (depthW != null) { depthW.Close(); depthW = null; }
 				if (liveSince != "")
 				{
+					int own = Position.MarketPosition == MarketPosition.Long ? Position.Quantity : Position.MarketPosition == MarketPosition.Short ? -Position.Quantity : 0;
 					LogEvent("terminated", string.Format(CI, "position {0} x{1}", Position.MarketPosition, Position.Quantity));
 					WriteStatus(refused ? "refused" : "terminated");
+					int left = own != 0 && !isBacktest ? AccountPos(own) : 0;
+					if (left != 0)
+					{
+						LogEvent("left_open", string.Format(CI, "switched off while {0} - the account is still {1} and nothing manages it; close it by hand in NinjaTrader", Side(own), Side(left)), true);
+						Alarm(string.Format(CI, "SWITCHED OFF while {0}. The account is still {1} and nothing manages that position now. Close it by hand in NinjaTrader", Side(own), Side(left)));
+					}
 				}
 			}
 		}
@@ -253,19 +260,14 @@ namespace NinjaTrader.NinjaScript.Strategies
 			}
 			if (State == State.Realtime && !isBacktest && working == 0)
 			{
-				int acct = cur;
-				try
-				{
-					if (PositionAccount != null)
-						acct = PositionAccount.MarketPosition == MarketPosition.Long ? PositionAccount.Quantity : PositionAccount.MarketPosition == MarketPosition.Short ? -PositionAccount.Quantity : 0;
-				}
-				catch { acct = cur; }
+				int acct = AccountPos(cur);
 				if ((acct != cur) != acctMismatch)
 				{
 					acctMismatch = acct != cur; lastAccountPos = acct;
 					LogEvent(acctMismatch ? "account_mismatch" : "account_match", acctMismatch
 						? string.Format(CI, "the account holds {0} while E5n holds {1} - no orders until they match; flatten the account in NinjaTrader (E5n resumes by itself)", acct, cur)
 						: string.Format(CI, "account and E5n agree again ({0}) - orders resume", cur), true);
+					if (acctMismatch && acct != 0) Alarm(string.Format(CI, "NOT TRADING. The account is {0} while E5n is {1}. Close the account's position by hand in NinjaTrader - E5n resumes by itself", Side(acct), Side(cur)));
 				}
 				lastAccountPos = acct;
 			}
@@ -573,6 +575,29 @@ namespace NinjaTrader.NinjaScript.Strategies
 				if (!etWarned) { etWarned = true; Print("E5nStrategy: ET conversion failed, using platform time: " + ex.Message); }
 				return t;
 			}
+		}
+
+		private int AccountPos(int fallback)
+		{
+			try
+			{
+				if (PositionAccount != null)
+					return PositionAccount.MarketPosition == MarketPosition.Long ? PositionAccount.Quantity : PositionAccount.MarketPosition == MarketPosition.Short ? -PositionAccount.Quantity : 0;
+			}
+			catch { }
+			return fallback;
+		}
+
+		private static string Side(int n)
+		{
+			return n > 0 ? "long " + n.ToString(CI) : n < 0 ? "short " + (-n).ToString(CI) : "flat";
+		}
+
+		private void Alarm(string note)
+		{
+			string text = "E5nStrategy" + (Account != null ? " on " + Account.Name : "") + ": " + note;
+			try { Print(text); } catch { }
+			try { Log(text, LogLevel.Alert); } catch { }
 		}
 
 		private void LogEvent(string evt, string detail, bool force = false)

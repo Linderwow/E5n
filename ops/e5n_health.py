@@ -382,6 +382,10 @@ def check(now, bars, logs_dir, own_dir, rec_dir, disks=('C:\\', 'D:\\'), free_gb
         if st is not None and last_ev and last_ev[1] == 'live' and pd.Timestamp(last_ev[0]) > pd.Timestamp(st.get('updated_et', '1970-01-01')):
             I.setdefault('notes', []).append(f"{tag}: E5n restarted at {last_ev[0]}, waiting for its first real-time bar (the status file is from the previous instance)")
             st = dict(st, state='running', updated_et=last_ev[0])
+        for e in ev:
+            if e[1] == 'terminated' and last and e[0][:10] == str(last) and 'flat' not in e[3].lower() and '09:30:00' <= e[0][11:19] < '16:00:00':
+                P.append(f"{tag}: E5n was switched off at {e[0][11:16]} on {last} while it held a trade ({e[3].strip()}) - the position stayed open in the account with nothing managing it "
+                         f"(a disconnect by hand, a recompile or Enabled unticked during the session); close it by hand")
         if st is None:
             W.append(f"{tag}: no status file yet (written from the first real-time bar after 15:59 ET or the first decision)")
         else:

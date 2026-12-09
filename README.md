@@ -106,6 +106,13 @@ stays at 1 unit and Evaluation does not watch the target (both logged). Every da
 Give the strategy an account of its own. It refuses to start on an account where another strategy is already active.
 It writes its own status, decision, fill and event files to `Documents\NinjaTrader 8\e5n\logs`.
 
+NinjaTrader switches a strategy off when its connection is disconnected by hand, when the code is recompiled and when Enabled is
+unticked, and it does not switch it on again. If that happens while the strategy holds a trade, the position stays open in the
+account with nothing managing it. The strategy then raises a NinjaTrader alert ("SWITCHED OFF while long 1 ...") and writes a
+`left_open` line to its event log: close the position by hand. While the account holds a position the strategy does not hold
+itself, the strategy sends no orders and says so in a second alert ("NOT TRADING ..."); it resumes by itself once the account is
+flat.
+
 ## Risk
 
 Futures trading can lose more than the account holds. Nothing here is advice.
