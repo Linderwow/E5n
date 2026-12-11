@@ -15,7 +15,7 @@ unseen data, so it was removed; the code is in the history of this repository.
 
 | Path | What it is |
 |---|---|
-| `nt8/bin/Custom/AddOns/E5nCore.cs` | The engine: the band rules, the account sizing, the exchange calendar. Plain C#, no NinjaTrader types. |
+| `nt8/bin/Custom/AddOns/E5nCore.cs` | The engine: the band rules, the account sizing, the exchange calendar, the restart rules. Plain C#, no NinjaTrader types. |
 | `nt8/bin/Custom/Strategies/E5nStrategy.cs` | The NinjaTrader strategy: orders, guards and its own logs. |
 
 ## Python tooling
@@ -31,7 +31,7 @@ NinjaTrader runs C# only, so the strategy is C#. Everything around it is Python 
 | `ops/e5n_target.py` | Two exit ideas followed on paper next to the rules as traded (a profit target; a stop with a target). Not traded. |
 | `ops/e5n_moc.py` | Records the closing-auction imbalance figures for later research. |
 | `ops/e5n_features.py`, `e5n_model.py`, `e5n_train.py` | Indicators, tree-model evaluator and training of the removed forecast leg. Kept because the research scripts import them. |
-| `ops/*_test.py` | Standalone test scripts, each prints ALL PASS. |
+| `ops/*_test.py` | Standalone test scripts, each prints ALL PASS (`e5n_restart_test.py`: the restart rules, case by case). |
 | `ops/research/` | The research behind every decision, including the variants that were tested and rejected. |
 
 The data these scripts read is not in the repository.
@@ -109,9 +109,27 @@ It writes its own status, decision, fill and event files to `Documents\NinjaTrad
 NinjaTrader switches a strategy off when its connection is disconnected by hand, when the code is recompiled and when Enabled is
 unticked, and it does not switch it on again. If that happens while the strategy holds a trade, the position stays open in the
 account with nothing managing it. The strategy then raises a NinjaTrader alert ("SWITCHED OFF while long 1 ...") and writes a
-`left_open` line to its event log: close the position by hand. While the account holds a position the strategy does not hold
-itself, the strategy sends no orders and says so in a second alert ("NOT TRADING ..."); it resumes by itself once the account is
-flat.
+`left_open` line to its event log: switch it on again, or close the position by hand.
+
+Switched on again, the strategy replays the session and NinjaTrader fills its orders on paper until that replayed trade has ended
+(start behavior "Wait until flat", the default; with another start behavior none of the following applies). The strategy therefore
+looks at the account itself on its first live bar:
+
+- the rules are still in the trade and the account holds that position: the strategy keeps it (`carry` in the event log) and, when
+  the rules leave the trade, closes it with a real market order named `E5nCarry` (`carry_close`, then `carry_closed` with the price);
+- the rules have left the trade and the account still holds exactly the position the strategy had when it was switched off (kept in
+  `E5n_position_<instrument>_<account>.txt`, valid for 24 hours and that contract): that position is closed with a real order at
+  once (`orphan_close`);
+- the account is flat: the replayed trade is followed on paper only (`paper`) and live orders resume after it.
+
+A position in the account that the strategy cannot place - another size, the other side, nothing saved - is never touched: the
+strategy sends no orders and says so in a second alert ("NOT TRADING ..."); it resumes by itself once the account is flat. A close
+order that is rejected or not filled within two bars is cancelled and raises an alert (`carry_failed`). When the account cannot be
+read at the start, or reads flat although a position was saved, the strategy sends nothing for up to three bars before it decides.
+
+Two limits: a restart within the minute after the strategy's own entry can make NinjaTrader send the replayed entry order again
+(the account is then double and the strategy stops with the "NOT TRADING" alert); and a position of the strategy must not be closed
+by hand while the strategy is enabled - untick Enabled first, close it, tick Enabled again.
 
 ## Risk
 

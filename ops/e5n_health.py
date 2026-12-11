@@ -203,7 +203,7 @@ def nt_log_audit(nt_root, account, day, fills):
     if fills is not None and len(fills):
         f = fills[fills.time_et.astype(str).str.startswith(str(day))]
         for r in f.itertuples():
-            real.append(dict(ts=pd.Timestamp(str(r.time_et)), price=float(r.price), qty=int(r.quantity), side='Buy' if str(r.action).startswith('Buy') else 'Sell', used=False))
+            real.append(dict(ts=pd.Timestamp(str(r.time_et)), price=float(r.price), qty=int(r.quantity), side='Buy' if str(r.action).startswith('Buy') else 'Sell', used=False, name=str(getattr(r, 'order', ''))))
     stray = []
     for e in execs:
         e['name'] = names.get(e['order'], '?')
@@ -211,6 +211,10 @@ def nt_log_audit(nt_root, account, day, fills):
                     and abs((x['ts'] - e['ts']).total_seconds()) <= 2), None)
         if hit: hit['used'] = True
         else: stray.append(e)
+    if any(e['name'] == 'E5nCarry' for e in stray):
+        stray = [e for e in stray if e['name'] != 'E5nCarry']
+        for x in real:
+            if x['name'] == 'E5nCarry': x['used'] = True
     I['executions_matched'] = f"{len(execs) - len(stray)}/{len(execs)} account executions are E5n fills, {sum(x['used'] for x in real)}/{len(real)} E5n fills found on the account"
     for e in stray:
         txt = f"{e['ts']:%H:%M:%S} {e['side']} {e['qty']} @ {e['price']:.2f} (order '{e['name']}')"
@@ -382,10 +386,26 @@ def check(now, bars, logs_dir, own_dir, rec_dir, disks=('C:\\', 'D:\\'), free_gb
         if st is not None and last_ev and last_ev[1] == 'live' and pd.Timestamp(last_ev[0]) > pd.Timestamp(st.get('updated_et', '1970-01-01')):
             I.setdefault('notes', []).append(f"{tag}: E5n restarted at {last_ev[0]}, waiting for its first real-time bar (the status file is from the previous instance)")
             st = dict(st, state='running', updated_et=last_ev[0])
-        for e in ev:
+        for k, e in enumerate(ev):
+            if e[1] in ('carry_failed', 'carry_left') and last and e[0][:10] == str(last):
+                P.append(f"{tag}: at {e[0][11:16]} on {last} {e[3].strip()[:200]}")
             if e[1] == 'terminated' and last and e[0][:10] == str(last) and 'flat' not in e[3].lower() and '09:30:00' <= e[0][11:19] < '16:00:00':
-                P.append(f"{tag}: E5n was switched off at {e[0][11:16]} on {last} while it held a trade ({e[3].strip()}) - the position stayed open in the account with nothing managing it "
-                         f"(a disconnect by hand, a recompile or Enabled unticked during the session); close it by hand")
+                seg = []
+                for x in ev[k + 1:]:
+                    if x[1] == 'terminated': break
+                    seg.append(x)
+                got = {x[1]: x for x in seg}
+                head = f"{tag}: E5n was switched off at {e[0][11:16]} on {last} while it held a trade ({e[3].strip()})"
+                back = got.get('carry') or got.get('orphan_close')
+                if 'carry_failed' in got or 'carry_left' in got or back is None:
+                    P.append(head + " - the position stayed open in the account with nothing managing it (a disconnect by hand, a recompile or Enabled unticked during the session); "
+                             "switch E5n on again or close it by hand")
+                elif 'carry_closed' in got:
+                    W.append(head + f"; switched on again, it took the account's position back at {back[0][11:16]} and closed it with a real order at {got['carry_closed'][0][11:16]} ({got['carry_closed'][3].strip()[:60]})")
+                elif 'carry_gone' in got:
+                    W.append(head + f"; switched on again, it took the account's position back at {back[0][11:16]}; the position was then closed outside E5n ({got['carry_gone'][0][11:16]})")
+                else:
+                    W.append(head + f"; switched on again, it took the account's position back at {back[0][11:16]} and manages it - no close order logged yet")
         if st is None:
             W.append(f"{tag}: no status file yet (written from the first real-time bar after 15:59 ET or the first decision)")
         else:
@@ -449,7 +469,9 @@ def check(now, bars, logs_dir, own_dir, rec_dir, disks=('C:\\', 'D:\\'), free_gb
         if fx is not None and len(fx):
             paper = fx.time_et.astype(str).str.endswith(':00.000')
             p1 = fx[paper & fx.time_et.astype(str).str.startswith(str(last))]
-            if len(p1): W.append(f"{tag}: {len(p1)} fill(s) on {last} at {', '.join(p1.time_et.astype(str).str.slice(11, 16))} were paper exits while E5n waited until flat after a restart (no order reached the account) - left out of the fill cost; check the account position")
+            c1 = fx[(fx.order.astype(str) == 'E5nCarry') & fx.time_et.astype(str).str.startswith(str(last))] if 'order' in fx.columns else fx.iloc[0:0]
+            if len(p1): W.append(f"{tag}: {len(p1)} fill(s) on {last} at {', '.join(p1.time_et.astype(str).str.slice(11, 16))} were paper exits while E5n waited until flat after a restart (no order reached the account) - left out of the fill cost; "
+                                 + (f"the account's position was closed with a real order at {', '.join(c1.time_et.astype(str).str.slice(11, 19))}" if len(c1) else "check the account position"))
             fx = fx[~paper]
             f1 = fx[fx.time_et.str.startswith(str(last))]; r['fills_last_session'] = int(len(f1))
             if fbad: P.append(f"{tag}: fill log has {fbad} broken line(s)")

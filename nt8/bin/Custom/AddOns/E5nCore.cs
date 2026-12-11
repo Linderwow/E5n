@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 
 namespace E5nLib
 {
@@ -265,5 +267,116 @@ namespace E5nLib
 		}
 
 		public bool TargetReached(double equity) { return Mode == E5nAccountMode.Evaluation && !double.IsNaN(equity) && equity - Start >= Target; }
+	}
+
+	public sealed class E5nRestart
+	{
+		public const int None = 0, Live = 1, PaperExit = 2, SettleBars = 3;
+
+		public sealed class Note
+		{
+			public readonly string Event, Text, Alarm;
+			public Note(string evt, string text, string alarm) { Event = evt; Text = text; Alarm = alarm; }
+		}
+
+		public readonly int StartPosition, Left;
+		public readonly bool Wait;
+		public readonly List<Note> Notes = new List<Note>();
+		public bool Started { get; private set; }
+		public bool Settled { get; private set; }
+		public bool Paper { get; private set; }
+		public bool Mismatch { get; private set; }
+		public int Carry { get; private set; }
+		public int Close { get; private set; }
+		public int Expect { get; private set; }
+		private int bars;
+		private bool exitSent;
+
+		public E5nRestart(int startPosition, int left, bool waitUntilFlat) { StartPosition = startPosition; Wait = waitUntilFlat; Left = waitUntilFlat ? left : 0; }
+
+		public int Managed(int cur) { return Paper ? Carry : cur; }
+
+		public static string Side(int n)
+		{
+			return n > 0 ? "long " + n.ToString(CultureInfo.InvariantCulture) : n < 0 ? "short " + (-n).ToString(CultureInfo.InvariantCulture) : "flat";
+		}
+
+		private void Add(string evt, string text, string alarm) { Notes.Add(new Note(evt, text, alarm)); }
+
+		private void Settle(int cur, bool known, int acct, string seen)
+		{
+			bool own = known && acct != 0 && acct == Left;
+			if (Paper && known && acct != 0 && (acct == cur || (own && (acct > 0) == (cur > 0))))
+			{
+				Carry = acct; Settled = true;
+				Add("carry", "started in the middle of a trade: the rules are " + Side(cur) + " and the account is " + Side(acct) + " - E5n keeps the account's position and closes it with a real order when the trade ends", null);
+			}
+			else if (own && (Paper || cur == 0))
+			{
+				Close = acct; Settled = true;
+				if (Paper) Add("paper", "started in the middle of a trade: the rules are " + Side(cur) + " and the account is " + seen + " - E5n follows that trade on paper only and trades again when it has ended", null);
+				Add("orphan_close", "the account still holds the " + Side(acct) + " E5n had when it was switched off, and the rules are no longer in that trade - closing it with a real order", null);
+			}
+			else if ((known && (acct != 0 || Left == 0)) || bars >= SettleBars || !Wait)
+			{
+				Settled = true;
+				if (Paper) Add("paper", "started in the middle of a trade: the rules are " + Side(cur) + " and the account is " + seen + " - E5n follows that trade on paper only and trades again when it has ended", null);
+			}
+		}
+
+		public int Step(int cur, int want, bool known, int acct)
+		{
+			Notes.Clear(); Close = 0; bars++;
+			string seen = known ? Side(acct) : "not readable";
+			if (!Started)
+			{
+				Started = true;
+				Paper = Wait && StartPosition != 0 && cur != 0 && (cur > 0) == (StartPosition > 0);
+			}
+			else if (Paper && (cur == 0 || (cur > 0) != (StartPosition > 0)))
+			{
+				int c = Carry;
+				Paper = false; Carry = 0;
+				if (c != 0)
+				{
+					if (known && acct == c)
+					{
+						Close = c;
+						Add("carry_close", "the trade from before the restart has ended - closing the account's " + Side(c) + " with a real order", null);
+					}
+					else if (known && acct == 0)
+						Add("carry_gone", "the trade from before the restart has ended and the account is already flat - nothing to close", null);
+					else
+						Add("carry_left", "the trade from before the restart has ended but the account is " + seen + ", not " + Side(c) + " - nothing was closed; close the account's position by hand in NinjaTrader",
+							"The trade from before the restart has ended, but the account is " + seen + ", not " + Side(c) + ". Nothing was closed. Close the account's position by hand in NinjaTrader");
+				}
+			}
+			if (!Settled) Settle(cur, known, acct, seen);
+			if (!Settled) return None;
+			int act = None;
+			if (Paper && cur != 0 && (want == 0 || (want > 0) != (cur > 0)))
+			{
+				if (!exitSent) { act = PaperExit; exitSent = true; }
+				if (Carry != 0 && Close == 0 && known && acct == Carry)
+				{
+					Close = Carry; Carry = 0;
+					Add("carry_close", "the trade from before the restart has ended - closing the account's " + Side(Close) + " with a real order", null);
+				}
+			}
+			if (Close != 0) { Expect = 0; return act; }
+			Expect = Paper ? Carry : cur;
+			bool mm = known && acct != Expect;
+			if (mm != Mismatch)
+			{
+				Mismatch = mm;
+				if (mm)
+					Add("account_mismatch", "the account holds " + acct.ToString(CultureInfo.InvariantCulture) + " while E5n holds " + Expect.ToString(CultureInfo.InvariantCulture) + " - no orders until they match; flatten the account in NinjaTrader (E5n resumes by itself)",
+						acct != 0 ? "NOT TRADING. The account is " + Side(acct) + " while E5n is " + Side(Expect) + ". Close the account's position by hand in NinjaTrader - E5n resumes by itself" : null);
+				else
+					Add("account_match", "account and E5n agree again (" + Expect.ToString(CultureInfo.InvariantCulture) + ") - orders resume", null);
+			}
+			if (act != None || Paper) return act;
+			return want != cur && !Mismatch ? Live : None;
+		}
 	}
 }

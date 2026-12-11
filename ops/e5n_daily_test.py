@@ -143,6 +143,7 @@ open(os.path.join(lg_, 'E5n_events_MNQ_Sim101.txt'), 'w').write('2026-11-13 12:3
 try: hr = HL.check(now, fb, lg_, own_, rec_, free_gb={'C:' + chr(92): 500, 'D:' + chr(92): 500})
 finally: shutil.rmtree(t_, ignore_errors=True)
 check("T19b a restart (terminated, then live again) is not reported as stopped", not any('stopped' in x for x in hr['problems']) and any('restarted' in x for x in hr['info'].get('notes', [])), str(hr))
+EV_OFF_ON = '2026-11-12 10:00:00|live|Sim101|start' + chr(10) + '2026-11-13 11:24:59|terminated|Sim101|position Short x1' + chr(10) + '2026-11-13 11:25:09|live|Sim101|restart' + chr(10)
 EV_AFTER_CLOSE = '2026-11-12 10:00:00|live|Sim101|start' + chr(10) + '2026-11-13 17:03:34|terminated|Sim101|position Flat x0' + chr(10) + '2026-11-13 17:03:45|live|Sim101|restart' + chr(10)
 for name_, rows_, ev_, want_ in (
         ("T19c a restart after the close still checks the whole session (75 expected)", HL.DECISIONS, EV_AFTER_CLOSE, lambda h: h['info']['MNQ_Sim101']['expected'] == 75 and not h['problems']),
@@ -154,12 +155,27 @@ for name_, rows_, ev_, want_ in (
          lambda h: sum('switched off at 11:24' in x and 'Short x1' in x and 'close it by hand' in x for x in h['problems']) == 1),
         ("T19h E5n switched off after the close while it held nothing in the session is not that problem", HL.DECISIONS, EV_AFTER_CLOSE,
          lambda h: not any('switched off at' in x for x in h['problems'])),
+        ("T19i switched off in a trade and on again: the position taken back and closed with a real order is a warning, not a problem", [m for m in HL.DECISIONS if m != 115],
+         EV_OFF_ON + '2026-11-13 11:26:00|carry|Sim101|started in the middle of a trade' + chr(10) + '2026-11-13 16:00:00|carry_close|Sim101|closing the account' + chr(10)
+         + '2026-11-13 16:01:00|carry_closed|Sim101|BuyToCover 1 at 26002.5 - closed' + chr(10),
+         lambda h: not any('switched off at' in x for x in h['problems']) and sum('switched off at 11:24' in x and 'position back at 11:26' in x and 'real order at 16:01' in x for x in h['warnings']) == 1),
+        ("T19j the same, but the close order failed: a problem that names the failure and the switch-off", [m for m in HL.DECISIONS if m != 115],
+         EV_OFF_ON + '2026-11-13 11:26:00|carry|Sim101|started in the middle of a trade' + chr(10) + '2026-11-13 16:00:00|carry_close|Sim101|closing the account' + chr(10)
+         + '2026-11-13 16:02:00|carry_failed|Sim101|the order that closes the account position is Rejected - close it by hand' + chr(10),
+         lambda h: sum('switched off at 11:24' in x and 'close it by hand' in x for x in h['problems']) == 1 and sum('at 16:02' in x and 'Rejected' in x for x in h['problems']) == 1),
+        ("T19k switched off in a trade, on again after the rules left it: the leftover closed with a real order is a warning", [m for m in HL.DECISIONS if m != 115],
+         EV_OFF_ON + '2026-11-13 11:26:00|orphan_close|Sim101|the account still holds the short 1' + chr(10) + '2026-11-13 11:27:00|carry_closed|Sim101|BuyToCover 1 at 26950 - closed' + chr(10),
+         lambda h: not any('switched off at' in x for x in h['problems']) and sum('switched off at 11:24' in x and 'real order at 11:27' in x for x in h['warnings']) == 1),
+        ("T19l taken back, then switched off again in the trade and left off: the second switch-off is the problem", [m for m in HL.DECISIONS if m != 115],
+         EV_OFF_ON + '2026-11-13 11:26:00|carry|Sim101|started in the middle of a trade' + chr(10) + '2026-11-13 13:10:00|terminated|Sim101|position Short x1' + chr(10)
+         + '2026-11-13 17:03:45|live|Sim101|restart' + chr(10),
+         lambda h: sum('switched off at 13:10' in x and 'close it by hand' in x for x in h['problems']) == 1 and not any('switched off at 11:24' in x for x in h['problems'])),
         ("T19e decisions missing before an after-close restart are still a problem", [m for m in HL.DECISIONS if not 60 <= m <= 90], EV_AFTER_CLOSE,
          lambda h: any('7 of 75 decisions missing' in x for x in h['problems'])),
         ("T19f E5n off for hours mid-session: missing decisions are a problem", [m for m in HL.DECISIONS if m < 150],
          '2026-11-12 10:00:00|live|Sim101|start' + chr(10) + '2026-11-13 12:00:30|terminated|Sim101|position Flat x0' + chr(10) + '2026-11-13 17:03:45|live|Sim101|restart' + chr(10),
          lambda h: any('decisions missing' in x and '12:00-15:55' in x for x in h['problems']))):
-    t_, lg_, own_, rec_ = live_env(rows=rows_, status=dict(live_since=ev_.strip().splitlines()[-1].split('|')[0]))
+    t_, lg_, own_, rec_ = live_env(rows=rows_, status=dict(live_since=[ln for ln in ev_.strip().splitlines() if '|live|' in ln][-1].split('|')[0]))
     open(os.path.join(lg_, 'E5n_events_MNQ_Sim101.txt'), 'w').write(ev_)
     try: hx = HL.check(now, fb, lg_, own_, rec_, free_gb={'C:' + chr(92): 500, 'D:' + chr(92): 500})
     finally: shutil.rmtree(t_, ignore_errors=True)
@@ -286,7 +302,15 @@ with open(os.path.join(lg_, 'E5n_fills_MNQ_Sim101.csv'), 'w') as fh9:
               "2026-11-13 12:11:00.000,E5nCover,BuyToCover,1,26935.75,0\n2026-11-13 12:35:00.404,E5nLong,Buy,1,27014.75,1\n")
 try: h9 = HL.check(now, fb, lg_, own_, rec_, free_gb={'C:' + chr(92): 500, 'D:' + chr(92): 500})
 finally: shutil.rmtree(t_, ignore_errors=True)
-check('T44 a paper exit while waiting until flat (stamped on the bar, :00.000) is named and left out of the fills', h9['info']['MNQ_Sim101'].get('fills_last_session') == 2 and any('paper exits' in x and '12:11' in x for x in h9['warnings']), str(h9['warnings']))
+check('T44 a paper exit while waiting until flat (stamped on the bar, :00.000) is named and left out of the fills', h9['info']['MNQ_Sim101'].get('fills_last_session') == 2 and any('paper exits' in x and '12:11' in x and 'check the account position' in x for x in h9['warnings']), str(h9['warnings']))
+t_, lg_, own_, rec_ = live_env()
+with open(os.path.join(lg_, 'E5n_fills_MNQ_Sim101.csv'), 'w') as fh9:
+    fh9.write("time_et,order,action,quantity,price,position_after" + chr(10) + "2026-11-13 11:20:00.420,E5nShort,SellShort,1,26964.75,-1" + chr(10)
+              + "2026-11-13 12:10:00.512,E5nCarry,BuyToCover,1,26936.25,0" + chr(10) + "2026-11-13 12:11:00.000,E5nCover,BuyToCover,1,26935.75,0" + chr(10))
+try: h9 = HL.check(now, fb, lg_, own_, rec_, free_gb={'C:' + chr(92): 500, 'D:' + chr(92): 500})
+finally: shutil.rmtree(t_, ignore_errors=True)
+check('T44b a paper exit next to a real close order: the warning names the real order, which counts as a fill', h9['info']['MNQ_Sim101'].get('fills_last_session') == 2
+      and any('paper exits' in x and 'real order at 12:10:00' in x and 'check the account position' not in x for x in h9['warnings']), str(h9['warnings']))
 d10 = tempfile.mkdtemp()
 try:
     os.makedirs(os.path.join(d10, 'log'))
@@ -306,6 +330,13 @@ try:
     P10, W10, I10 = HL.nt_log_audit(d10, 'Sim101', dt.date(2026, 11, 13), fx10)
     check('T45 account audit: E5n fills match NinjaTrader executions (2/3), a trade by hand in the session and a fill never executed are problems',
           I10['executions_matched'].startswith('2/3') and any('did not make' in x and '13:10:05' in x and "'Close'" in x for x in P10) and any('never executed' in x and '14:00:00' in x for x in P10), str(P10))
+    L10b = [orl('11:20:00:300', 'a1', 'Sim101', 'E5nShort', 'Filled'), exl('11:20:00:415', '26964.75', 'Short', 'a1'),
+            orl('12:10:00:300', 'c1', 'Sim101', 'E5nCarry', 'Filled'), exl('12:10:00:400', '26936', 'Long', 'c1'), exl('12:10:00:430', '26936.5', 'Long', 'c1')]
+    os.makedirs(os.path.join(d10, 'b', 'log'))
+    open(os.path.join(d10, 'b', 'log', 'log.20261113.00000.txt'), 'w').write(chr(10).join(L10b) + chr(10))
+    fx10b = pd.DataFrame({'time_et': ['2026-11-13 11:20:00.415', '2026-11-13 12:10:00.512'], 'order': ['E5nShort', 'E5nCarry'], 'action': ['SellShort', 'BuyToCover'], 'quantity': [1, 2], 'price': [26964.75, 26936.25]})
+    P10b, W10b, I10b = HL.nt_log_audit(os.path.join(d10, 'b'), 'Sim101', dt.date(2026, 11, 13), fx10b)
+    check("T45b account audit: the real close order's executions (two partial fills, one logged line) are E5n's own, not a trade by hand", not P10b and not any('did not make' in x for x in W10b), str(P10b) + str(W10b))
     check('T46 account audit: a rejected order elsewhere is named with its reason (account masked), a start while holding a position is warned',
           any('...678' in x and 'administrators only' in x for x in W10) and not any('EVAL-ACCT' in x for x in W10) and any('11:25:09' in x and 'held 1S' in x for x in W10), str(W10))
     check('T47 account audit: a connection loss during the session is a problem', any('connection down during the session' in x and '12:00:00' in x for x in P10), str(P10))

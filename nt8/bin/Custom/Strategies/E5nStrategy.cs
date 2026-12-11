@@ -28,6 +28,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 		private DateTime[] rollDates = new DateTime[0];
 		private double[] rollOffsets = new double[0];
 		private readonly List<string> barBuf = new List<string>();
+		private const double OwnHours = 24.0;
 		private const string TickHeader = "time_et,price,size,bid,ask,bid_size,ask_size";
 		private const string DepthHeader = "time_et,side,op,level,price,size";
 		private LineWriter tickW, depthW;
@@ -37,7 +38,10 @@ namespace NinjaTrader.NinjaScript.Strategies
 		private string accountPath;
 		private int units = 1;
 		private bool targetHit, sizedToday, closedToday, balanceWarned, liveAccount, oneUnit, acctMismatch;
-		private int lastAccountPos;
+		private int lastAccountPos, carryBar, ownAtStart, ownSaved = int.MinValue;
+		private string ownPath;
+		private E5nRestart restart = new E5nRestart(0, 0, true);
+		private Order carryOrder;
 		private double lastBalance = double.NaN;
 
 		protected override void OnStateChange()
@@ -126,6 +130,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 					fillsPath = Path.Combine(logDir, "E5n_fills_" + tag + ".csv");
 					decisionsPath = Path.Combine(logDir, "E5n_decisions_" + tag + ".csv");
 					if (!isBacktest) accountPath = Path.Combine(logDir, "E5n_account_" + tag + ".json");
+					if (!isBacktest) ownPath = Path.Combine(logDir, "E5n_position_" + tag + ".txt");
 					if (WriteDecisions)
 					{
 						string head = "date,time_et,minute,band,net,position,close,adjustment,sessions";
@@ -173,6 +178,9 @@ namespace NinjaTrader.NinjaScript.Strategies
 			else if (State == State.Realtime)
 			{
 				targetHit = false; units = 1; oneUnit = false; lastBalance = double.NaN; sizedToday = false; closedToday = false;
+				ownAtStart = isBacktest ? 0 : ReadOwn(); ownSaved = int.MinValue;
+				restart = new E5nRestart(Position.MarketPosition == MarketPosition.Long ? Position.Quantity : Position.MarketPosition == MarketPosition.Short ? -Position.Quantity : 0, ownAtStart, StartBehavior == StartBehavior.WaitUntilFlat);
+				carryOrder = null; acctMismatch = false;
 				liveAccount = !isBacktest && AccountMode != E5nAccountMode.Fixed;
 				sizer = NewSizer(liveAccount ? ReadHigh() : 0.0);
 			}
@@ -187,11 +195,16 @@ namespace NinjaTrader.NinjaScript.Strategies
 					int own = Position.MarketPosition == MarketPosition.Long ? Position.Quantity : Position.MarketPosition == MarketPosition.Short ? -Position.Quantity : 0;
 					LogEvent("terminated", string.Format(CI, "position {0} x{1}", Position.MarketPosition, Position.Quantity));
 					WriteStatus(refused ? "refused" : "terminated");
-					int left = own != 0 && !isBacktest ? AccountPos(own) : 0;
-					if (left != 0)
+					if (!isBacktest)
 					{
-						LogEvent("left_open", string.Format(CI, "switched off while {0} - the account is still {1} and nothing manages it; close it by hand in NinjaTrader", Side(own), Side(left)), true);
-						Alarm(string.Format(CI, "SWITCHED OFF while {0}. The account is still {1} and nothing manages that position now. Close it by hand in NinjaTrader", Side(own), Side(left)));
+						int mine = restart.Settled ? restart.Managed(own) : ownAtStart;
+						if (restart.Settled && carryOrder == null) SaveOwn(mine);
+						int left = mine != 0 ? AccountPos(mine) : 0;
+						if (left != 0)
+						{
+							LogEvent("left_open", string.Format(CI, "switched off while {0} - the account is still {1} and nothing manages it; switch E5n on again (it takes the position back) or close it by hand in NinjaTrader", Side(mine), Side(left)), true);
+							Alarm(string.Format(CI, "SWITCHED OFF while {0}. The account is still {1} and nothing manages that position now. Switch E5n on again right away - it takes the position back and closes it when the trade ends - or close it by hand in NinjaTrader", Side(mine), Side(left)));
+						}
 					}
 				}
 			}
@@ -258,20 +271,27 @@ namespace NinjaTrader.NinjaScript.Strategies
 				if (!stuckNoted) { stuckNoted = true; LogEvent("order_pending", string.Format(CI, "{0} order(s) still not final after 2 bars - the position is re-read and orders resume", working), true); }
 				working = 0;
 			}
-			if (State == State.Realtime && !isBacktest && working == 0)
+			if (State == State.Realtime && !isBacktest)
 			{
-				int acct = AccountPos(cur);
-				if ((acct != cur) != acctMismatch)
+				if (carryOrder != null) CarryResult();
+				if (working == 0 && carryOrder == null)
 				{
-					acctMismatch = acct != cur; lastAccountPos = acct;
-					LogEvent(acctMismatch ? "account_mismatch" : "account_match", acctMismatch
-						? string.Format(CI, "the account holds {0} while E5n holds {1} - no orders until they match; flatten the account in NinjaTrader (E5n resumes by itself)", acct, cur)
-						: string.Format(CI, "account and E5n agree again ({0}) - orders resume", cur), true);
-					if (acctMismatch && acct != 0) Alarm(string.Format(CI, "NOT TRADING. The account is {0} while E5n is {1}. Close the account's position by hand in NinjaTrader - E5n resumes by itself", Side(acct), Side(cur)));
+					int acct;
+					bool known = TryAccountPos(out acct);
+					int act = restart.Step(cur, want, known, acct);
+					for (int i = 0; i < restart.Notes.Count; i++)
+					{
+						LogEvent(restart.Notes[i].Event, restart.Notes[i].Text, true);
+						if (restart.Notes[i].Alarm != null) Alarm(restart.Notes[i].Alarm);
+					}
+					acctMismatch = restart.Mismatch; lastAccountPos = known ? acct : cur;
+					if (act == E5nRestart.Live) Trade(cur, want);
+					else if (act == E5nRestart.PaperExit) Trade(cur, 0);
+					if (restart.Close != 0) CarryClose(restart.Close);
+					else if (restart.Settled) SaveOwn(restart.Managed(cur));
 				}
-				lastAccountPos = acct;
 			}
-			if (want != cur && working == 0 && !acctMismatch) Trade(cur, want);
+			else if (want != cur && working == 0) Trade(cur, want);
 			if (row && decisionLog != null && (isBacktest || State == State.Realtime))
 			{
 				try
@@ -407,7 +427,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 
 		protected override void OnOrderUpdate(Order order, double limitPrice, double stopPrice, int quantity, int filled, double averageFillPrice, OrderState orderState, DateTime time, ErrorCode error, string comment)
 		{
-			if (order == null || order.Name == null || !order.Name.StartsWith("E5n")) return;
+			if (order == null || order.Name == null || !order.Name.StartsWith("E5n") || order.Name == "E5nCarry") return;
 			if (orderState == OrderState.Filled || orderState == OrderState.Cancelled || orderState == OrderState.Rejected)
 			{
 				if (working > 0) working--;
@@ -417,14 +437,104 @@ namespace NinjaTrader.NinjaScript.Strategies
 
 		protected override void OnExecutionUpdate(Execution execution, string executionId, double price, int quantity, MarketPosition marketPosition, string orderId, DateTime time)
 		{
-			if (State != State.Realtime || fillsPath == null || execution == null || execution.Order == null) return;
+			if (State != State.Realtime || execution == null || execution.Order == null) return;
+			int now = Position.MarketPosition == MarketPosition.Long ? Position.Quantity : Position.MarketPosition == MarketPosition.Short ? -Position.Quantity : 0;
+			LogFill(time, execution.Order.Name, execution.Order.OrderAction, quantity, price, now);
+			if (!isBacktest && restart.Settled && carryOrder == null) SaveOwn(restart.Managed(now));
+		}
+
+		private int ReadOwn()
+		{
+			try
+			{
+				if (ownPath == null || !File.Exists(ownPath)) return 0;
+				string[] s = File.ReadAllText(ownPath).Trim().Split(',');
+				int v; DateTime at;
+				if (s.Length < 3 || s[2] != Instrument.FullName) return 0;
+				if (!DateTime.TryParseExact(s[1], "yyyy-MM-dd HH:mm:ss", CI, DateTimeStyles.None, out at)) return 0;
+				double age = (ToEt(DateTime.Now) - at).TotalHours;
+				if (age < -1.0 || age > OwnHours) return 0;
+				return int.TryParse(s[0], NumberStyles.Integer, CI, out v) ? v : 0;
+			}
+			catch { return 0; }
+		}
+
+		private void SaveOwn(int pos)
+		{
+			if (ownPath == null || pos == ownSaved) return;
+			try
+			{
+				File.WriteAllText(ownPath, string.Format(CI, "{0},{1:yyyy-MM-dd HH:mm:ss},{2}", pos, ToEt(DateTime.Now), Instrument.FullName));
+				ownSaved = pos;
+			}
+			catch (Exception ex) { Print("E5nStrategy: position file write failed: " + ex.Message); }
+		}
+
+		private void LogFill(DateTime time, string name, OrderAction action, int quantity, double price, int after)
+		{
+			if (fillsPath == null) return;
 			try
 			{
 				if (!File.Exists(fillsPath)) File.WriteAllText(fillsPath, "time_et,order,action,quantity,price,position_after" + Environment.NewLine);
-				File.AppendAllText(fillsPath, string.Format(CI, "{0:yyyy-MM-dd HH:mm:ss.fff},{1},{2},{3},{4},{5}{6}", ToEt(time), execution.Order.Name, execution.Order.OrderAction,
-					quantity, price, Position.MarketPosition == MarketPosition.Long ? Position.Quantity : Position.MarketPosition == MarketPosition.Short ? -Position.Quantity : 0, Environment.NewLine));
+				File.AppendAllText(fillsPath, string.Format(CI, "{0:yyyy-MM-dd HH:mm:ss.fff},{1},{2},{3},{4},{5}{6}", ToEt(time), name, action, quantity, price, after, Environment.NewLine));
 			}
 			catch (Exception ex) { Print("E5nStrategy: fill log write failed: " + ex.Message); }
+		}
+
+		private bool TryAccountPos(out int pos)
+		{
+			pos = 0;
+			try
+			{
+				if (PositionAccount == null) return false;
+				pos = PositionAccount.MarketPosition == MarketPosition.Long ? PositionAccount.Quantity : PositionAccount.MarketPosition == MarketPosition.Short ? -PositionAccount.Quantity : 0;
+				return true;
+			}
+			catch { pos = 0; return false; }
+		}
+
+		private void CarryClose(int held)
+		{
+			try
+			{
+				carryBar = CurrentBar;
+				carryOrder = Account.CreateOrder(Instrument, held > 0 ? OrderAction.Sell : OrderAction.BuyToCover, OrderType.Market, OrderEntry.Automated, TimeInForce.Day,
+					Math.Abs(held), 0, 0, string.Empty, "E5nCarry", NinjaTrader.Core.Globals.MaxDate, null);
+				Account.Submit(new[] { carryOrder });
+			}
+			catch (Exception ex)
+			{
+				carryOrder = null;
+				LogEvent("carry_failed", string.Format(CI, "the order that closes the account's {0} could not be sent ({1}) - close it by hand in NinjaTrader", Side(held), ex.Message), true);
+				Alarm(string.Format(CI, "The order that closes the account's {0} could not be sent. Close that position by hand in NinjaTrader", Side(held)));
+			}
+		}
+
+		private void CarryResult()
+		{
+			Order o = carryOrder;
+			OrderState s = o.OrderState;
+			if (s == OrderState.Filled)
+			{
+				carryOrder = null;
+				LogFill(o.Time, "E5nCarry", o.OrderAction, o.Filled, o.AverageFillPrice, 0);
+				LogEvent("carry_closed", string.Format(CI, "{0} {1} at {2} - the account's position from before the restart is closed", o.OrderAction, o.Filled, o.AverageFillPrice), true);
+				return;
+			}
+			bool final = s == OrderState.Rejected || s == OrderState.Cancelled;
+			if (!final && CurrentBar - carryBar < 2) return;
+			carryOrder = null;
+			if (!final) { try { Account.Cancel(new[] { o }); } catch { } }
+			int acct;
+			bool known = TryAccountPos(out acct);
+			if (o.Filled > 0) LogFill(o.Time, "E5nCarry", o.OrderAction, o.Filled, o.AverageFillPrice, known ? acct : 0);
+			if (!final && known && acct == 0)
+			{
+				LogEvent("carry_closed", string.Format(CI, "the account is flat - the close order's state reads {0} after 2 bars", s), true);
+				return;
+			}
+			LogEvent("carry_failed", string.Format(CI, "the order that closes the account's position from before the restart is {0}, the account is {1} - close the account's position by hand in NinjaTrader", s, known ? Side(acct) : "not readable"), true);
+			Alarm(string.Format(CI, "The order that closes the account's position from before the restart is {0}. Check the account and close that position by hand in NinjaTrader", s));
 		}
 
 		protected override void OnMarketData(MarketDataEventArgs e)
@@ -627,9 +737,9 @@ namespace NinjaTrader.NinjaScript.Strategies
 					tw != null ? System.Threading.Interlocked.Read(ref tw.Written) : 0, tw != null ? System.Threading.Interlocked.Read(ref tw.Errors) : 0, tw != null ? tw.Queue.Count : 0,
 					dw != null ? System.Threading.Interlocked.Read(ref dw.Written) : 0, dw != null ? System.Threading.Interlocked.Read(ref dw.Errors) : 0, dw != null ? dw.Queue.Count : 0);
 				bool sized = sizer != null && AccountMode != E5nAccountMode.Fixed;
-				json = json.Substring(0, json.Length - 1) + string.Format(CI, ",\"account_mode\":\"{0}\",\"units\":{1},\"balance\":{2},\"threshold_balance\":{3},\"cushion\":{4},\"target_reached\":{5},\"one_unit\":{6},\"size\":{7},\"account_position\":{8},\"account_mismatch\":{9},\"band_activity\":{10},\"band_fallback_today\":{11}}}", AccountMode, units,
+				json = json.Substring(0, json.Length - 1) + string.Format(CI, ",\"account_mode\":\"{0}\",\"units\":{1},\"balance\":{2},\"threshold_balance\":{3},\"cushion\":{4},\"target_reached\":{5},\"one_unit\":{6},\"size\":{7},\"account_position\":{8},\"account_mismatch\":{9},\"band_activity\":{10},\"band_fallback_today\":{11},\"paper\":{12},\"carry\":{13}}}", AccountMode, units,
 					sized && !double.IsNaN(lastBalance) ? lastBalance.ToString("0.00", CI) : "null", sized ? (StartBalance + sizer.Threshold).ToString("0.00", CI) : "null",
-					sized && !double.IsNaN(lastBalance) ? sizer.Cushion(lastBalance).ToString("0.00", CI) : "null", targetHit ? "true" : "false", oneUnit ? "true" : "false", Size, lastAccountPos, acctMismatch ? "true" : "false", ActivityAfter, band != null && band.Fallback ? "true" : "false");
+					sized && !double.IsNaN(lastBalance) ? sizer.Cushion(lastBalance).ToString("0.00", CI) : "null", targetHit ? "true" : "false", oneUnit ? "true" : "false", Size, lastAccountPos, acctMismatch ? "true" : "false", ActivityAfter, band != null && band.Fallback ? "true" : "false", restart.Paper ? "true" : "false", restart.Carry);
 				File.WriteAllText(statusPath, json);
 			}
 			catch (Exception ex) { Print("E5nStrategy: status write failed: " + ex.Message); }
