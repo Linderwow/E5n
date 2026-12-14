@@ -37,6 +37,7 @@ def days(df5, K=0, lev=None, off=None):
     k_stop, stop_done, usd_stop, ch, ng, be, tstop, tgt = g('stop'), g('stop_done', False), g('usd_stop'), g('ch', B.CH), g('gate', B.GATE), g('be'), g('tstop'), g('target')
     max_e, after_loss, no_flip, day_stop, day_lock = g('max_entries'), g('after_loss', False), g('no_flip', False), g('day_stop'), g('day_lock')
     first, last, flat_at, side, width, quiet = g('first', 0), g('last', 10 ** 6), g('flat_at'), g('side', 0), g('width', 1.0), g('quiet'); block = g('block'); zexit = g('zexit')
+    ck, lun, conf, tw = g('checks', B.CHECKS), g('lunch', B.LUNCH), g('conf', 0), g('targetw')
     watch = day_stop is not None or day_lock is not None or flat_at is not None
     df = df5.sort_values('time').reset_index(drop=True); t = pd.DatetimeIndex(df.time); n = len(df)
     etmin = (t.hour * 60 + t.minute).values.astype(int)
@@ -66,7 +67,7 @@ def days(df5, K=0, lev=None, off=None):
             if level == level: lv.append(level)
             vw = np.cumsum((H + L + C) / 3 * Vv) / np.maximum(np.cumsum(Vv), 1)
             hi, lo = max(O[0], pc), min(O[0], pc); f = 2 * F.PREF / (O[0] - (off.get(date, 0.0) if off is not None else 0.0))
-            st = dict(s=0.0, ref=0.0, p=0.0, vol=0.0, d=0, ext=0.0, worst=0.0, e1=0.0, a1=0.0, m1=0, tp0=0.0, armed=False, lost=False)
+            st = dict(s=0.0, ref=0.0, p=0.0, vol=0.0, d=0, ext=0.0, worst=0.0, e1=0.0, a1=0.0, m1=0, tp0=0.0, armed=False, lost=False, w1=0.0)
             viol = 0; done = False; n_ent = 0; seen_l = False; seen_s = False
 
             def fill(target, px):
@@ -97,6 +98,7 @@ def days(df5, K=0, lev=None, off=None):
                         elif st['armed'] and fav <= 0: out = True
                     if tstop is not None and M[i] == st['m1'] + tstop and fav < 0: out = True
                     if tgt is not None and fav >= tgt * st['a1']: out = True
+                    if tw is not None and fav >= tw * st['w1']: out = True
                     if zexit is not None and (date, int(M[i]), d) in zexit: out = True
                     if out or hard or done:
                         close(nxt); viol = 0
@@ -106,12 +108,12 @@ def days(df5, K=0, lev=None, off=None):
                     bad = (cc < max(ub, vw[i])) if d > 0 else (cc > min(lb, vw[i]))
                     viol = viol + 1 if bad else 0
                     if viol >= ng: close(nxt); viol = 0; continue
-                if not (sg[i] == sg[i] and M[i] in B.CHECKS): continue
+                if not (sg[i] == sg[i] and M[i] in ck): continue
                 new = (1 if cc > ub else (-1 if cc < lb else 0)) if d == 0 else d
-                if d == 0 and M[i] in B.LUNCH: new = 0
-                if new != 0 and new != d:
+                if d == 0 and M[i] in lun: new = 0
+                if new != 0 and new != d and conf in (0, 2):
                     if (new == 1 and not cc > E[i]) or (new == -1 and not cc < E[i]): new = 0
-                if new != 0 and new != d and q[ii[i]] != new: new = 0
+                if new != 0 and new != d and conf in (0, 1) and q[ii[i]] != new: new = 0
                 if new != 0 and new != d:
                     if (done or calm or M[i] < first or M[i] > last or (side != 0 and new != side) or (max_e is not None and n_ent >= max_e) or (after_loss and st['lost'])
                             or (no_flip and ((new == 1 and seen_s) or (new == -1 and seen_l)))
@@ -119,7 +121,7 @@ def days(df5, K=0, lev=None, off=None):
                 if new != d:
                     fill(float(new), nxt)
                     if new != 0:
-                        st['e1'] = nxt; st['a1'] = A[i]; st['m1'] = int(M[i]); st['tp0'] = st['p']; st['armed'] = False; n_ent += 1
+                        st['e1'] = nxt; st['a1'] = A[i]; st['m1'] = int(M[i]); st['tp0'] = st['p']; st['armed'] = False; st['w1'] = (ub - lb) / 2; n_ent += 1
                         seen_l |= new == 1; seen_s |= new == -1
             else:
                 if st['s'] != 0: fill(0.0, o[ii[-1] + 1] if ii[-1] + 1 < n else C[-1])
