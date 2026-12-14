@@ -97,7 +97,7 @@ def trades_part(g, dc, M):
     say('   winners: %.0f%% of trades 2018-21, %.0f%% 2022-26; average trade $%+.0f / $%+.0f' % (100 * (T.usd[(yr >= 2018) & (yr <= 2021)] > 0).mean(), 100 * (T.usd[yr >= 2022] > 0).mean(),
         T.usd[(yr >= 2018) & (yr <= 2021)].mean(), T.usd[yr >= 2022].mean()))
     say('   trial                                             | 2018-21: AUC   corr  skipped  skipped avg  kept avg  saved $/yr     t | 2022-26: AUC   corr  skipped  skipped avg  kept avg  saved $/yr     t | placebo AUC 2018-21 / 2022-26')
-    SPEC = (('R1 reference: U1 as it is (107 indicators)', ALL, False), ('R2 107 indicators + 35 new columns', ALL, True), ('R3 compact 25 + 35 new columns', UB.COMPACT, True),
+    SPEC = (('R1 reference: U1 as it is (101 columns)', ALL, False), ('R2 101 columns + 35 new columns', ALL, True), ('R3 compact 25 + 35 new columns', UB.COMPACT, True),
             ('R4 trade side + 35 new columns', ['side'], True))
     out = {}
     for name, cols, new in SPEC:

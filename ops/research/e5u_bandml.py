@@ -78,7 +78,7 @@ def main():
     say("=" * 160)
     say(f"   {'BASELINE (every band trade taken)':52s} | book 2013-19 Sharpe {sh(ub[A_]):.2f} ${ub[A_].mean() * 252:+7,.0f}/yr DD ${dd(ub[A_]):6,.0f} | 2019-26 Sharpe {sh(ub[B_]):.2f} ${ub[B_].mean() * 252:+7,.0f}/yr DD ${dd(ub[B_]):6,.0f} | "
         f"average trade ${T.usd[tA].mean():+.0f} / ${T.usd[tB].mean():+.0f}")
-    SPEC = {'U1': ('boosted trees, all 107 indicators, skip below $0', ALL, 'hgb', 'skip'), 'U2': ('boosted trees, compact set, skip below $0', COMPACT, 'hgb', 'skip'),
+    SPEC = {'U1': ('boosted trees, all 101 columns, skip below $0', ALL, 'hgb', 'skip'), 'U2': ('boosted trees, compact set, skip below $0', COMPACT, 'hgb', 'skip'),
             'U3': ('ridge regression, compact set, skip below $0', COMPACT, 'ridge', 'skip'), 'U4': ('boosted trees, compact set, size 0 / 1 / 2', COMPACT, 'hgb', 'size')}
 
     def sized(pred, mean_tr, how):
